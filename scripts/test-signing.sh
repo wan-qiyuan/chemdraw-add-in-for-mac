@@ -6,9 +6,10 @@ source "$CFM_PROJECT/scripts/signing.sh"
 cfm_resolve_application_signing
 CFM_TEMP="$(mktemp -d)"
 trap 'rm -rf "$CFM_TEMP"' EXIT
+VFS=($(zsh "$CFM_PROJECT/scripts/swift-vfs.sh"))
 for CFM_REVISION in 1 2; do
     print -r -- "print(\"signing regression $CFM_REVISION\")" > "$CFM_TEMP/main.swift"
-    xcrun swiftc "$CFM_TEMP/main.swift" -o "$CFM_TEMP/version-$CFM_REVISION"
+    xcrun swiftc "${VFS[@]}" "$CFM_TEMP/main.swift" -o "$CFM_TEMP/version-$CFM_REVISION"
     /usr/bin/codesign --force --sign "$CFM_APP_SIGNING_ID" --timestamp --options runtime --identifier com.chemdraw_addin.mac.signing-test "$CFM_TEMP/version-$CFM_REVISION"
     cfm_verify_developer_id_code "$CFM_TEMP/version-$CFM_REVISION"
 done

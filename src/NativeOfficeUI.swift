@@ -56,13 +56,21 @@ class NativeOfficeServer {
     private let lock = NSLock()
     private var connections = [ObjectIdentifier:NWConnection]()
     init(root:URL, port:UInt16 = 17524) throws {
+        try require(NativeParityConfig.officeJsPanelEnabled,"Office.js panel is disabled.")
         router = PanelRouter(root:root)
         let tls = NativePaths.work(root:root).appendingPathComponent("tls")
         let cert = try command("/usr/bin/openssl",["x509","-in",tls.appendingPathComponent("localhost.pem").path,"-outform","DER"])
         let key = try command("/usr/bin/openssl",["rsa","-in",tls.appendingPathComponent("localhost-key.pem").path,"-outform","DER"])
+        // The 15.1 SDK lacks the declaration. Resolve the Create-rule
+        // function at runtime to keep the private key out of the keychain.
+        typealias CreateIdentity = @convention(c) (CFAllocator?, SecCertificate, SecKey) -> Unmanaged<SecIdentity>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern:-2), "SecIdentityCreate") else {
+            throw ChemOfficeError(L("native.272"))
+        }
+        let createIdentity = unsafeBitCast(symbol,to:CreateIdentity.self)
         guard let certificate = SecCertificateCreateWithData(nil,cert as CFData),
               let privateKey = SecKeyCreateWithData(key as CFData,[kSecAttrKeyType:kSecAttrKeyTypeRSA,kSecAttrKeyClass:kSecAttrKeyClassPrivate] as CFDictionary,nil),
-              let identity = SecIdentityCreate(nil,certificate,privateKey), let local = sec_identity_create(identity) else { throw ChemOfficeError(L("native.272")) }
+              let identity = createIdentity(nil,certificate,privateKey)?.takeRetainedValue(), let local = sec_identity_create(identity) else { throw ChemOfficeError(L("native.272")) }
         let options = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(options.securityProtocolOptions,.TLSv12)
         sec_protocol_options_set_local_identity(options.securityProtocolOptions,local)

@@ -115,7 +115,7 @@ class NativeMonitorRuntime {
         try process.run()
         try pipe.fileHandleForWriting.close()
         let tls = bridge.work.appendingPathComponent("tls")
-        if FileManager.default.fileExists(atPath:tls.appendingPathComponent("localhost.pem").path) {
+        if NativeParityConfig.officeJsPanelEnabled && FileManager.default.fileExists(atPath:tls.appendingPathComponent("localhost.pem").path) {
             do {
                 let panel = try NativeOfficeServer(root:bridge.root)
                 panel.router.ready = { [weak self] in
@@ -201,16 +201,21 @@ class NativeMonitorRuntime {
                 let source = try ChemDrawOLE.powerPointSource(URL(fileURLWithPath:args[1]))
                 try source.write(to:URL(fileURLWithPath:args[2]),options:.withoutOverwriting)
                 print(L("ole.exported",args[2]))
-            case "ole-export", "ole-new":
+            case "ole-export", "ole-new", "word-ole-export", "word-ole-new":
                 try exportOLE(root:root,arguments:args)
             case "apply-update":
+                try require(NativeParityConfig.autoUpdatesEnabled,NativeParityConfig.updatesDisabled)
                 try require(args.count == 2,L("update.contents"))
                 try NativeAppUpdate.apply(URL(fileURLWithPath:args[1]))
             case "run": try NativeMonitorRuntime(root:root).run()
             case "demo":
                 try require(args.count == 2 && OfficeHost(rawValue:args[1]) != nil,L("native.257"))
                 try NativeBridge(root:root,automation:NativeAutomation(root:root)).createDemo(args[1])
-            case "install": if try !NativeInstaller(root:root).install() { exit(2) }
+            case "install":
+                let office = SetupOfficeDiscovery()
+                for issue in office.issues.values { print(issue) }
+                let installed = try NativeInstaller(root:root,hosts:office.hosts).install()
+                if !installed || !office.issues.isEmpty { exit(2) }
             case "check": NativeInstaller(root:root).check()
             case "discover": print(String(decoding:try JSONEncoder().encode(ChemDrawApplication.installed()),as:UTF8.self))
             default: throw ChemOfficeError(L("native.258"))
@@ -223,8 +228,9 @@ class NativeMonitorRuntime {
         }
     }
     static func exportOLE(root:URL,arguments args:[String]) throws {
-        let create = args[0] == "ole-new"
-        try require(args.count == (create ? 3 : 4),L("ole.usage"))
+        let create = args[0].hasSuffix("-new"), word = args[0].hasPrefix("word-")
+        let count = create ? 3 : 4
+        try require(args.count == count || (args.count == count+2 && args[count] == "--pdf"),L("ole.usage"))
         let sourceURL = URL(fileURLWithPath:args[create ? 1 : 2]), output = URL(fileURLWithPath:args[create ? 2 : 3])
         try require(!FileManager.default.fileExists(atPath:output.path),L("ole.newOutput"))
         let source = try Data(contentsOf:sourceURL); try validateSource(source)
@@ -234,15 +240,36 @@ class NativeMonitorRuntime {
         defer { try? FileManager.default.removeItem(at:temporary) }
         let snapshot = temporary.appendingPathComponent("source.cdx"), vector = temporary.appendingPathComponent("preview.svg")
         try source.write(to:snapshot,options:.atomic)
-        try NativeAutomation(root:root).renderVector(snapshot,vector)
-        let svg = try Data(contentsOf:vector), png = try renderPNG(svg), id = UUID().uuidString.lowercased()
+        let pdf:Data, svg:Data
+        if args.count > count {
+            pdf = try Data(contentsOf:URL(fileURLWithPath:args[count+1]))
+            svg = try pdfVectorSVG(pdf)
+        } else {
+            try NativeAutomation(root:root).renderVector(snapshot,vector)
+            pdf = try Data(contentsOf:vector.deletingPathExtension().appendingPathExtension("pdf"))
+            svg = try Data(contentsOf:vector)
+        }
+        let art = try WindowsPreview(pdf:pdf), id = UUID().uuidString.lowercased()
+        let host = word ? "word" : "powerpoint", input = URL(fileURLWithPath:args[1])
         let data:Data
         if create {
-            data = try ChemDrawOLE.transport(template:root.appendingPathComponent("assets/ole-transport.pptx"),object:ChemDrawOLE.create(source:source,preview:png),vector:svg,id:id,marker:figureMarker(id,source:source))
-        } else { data = try ChemDrawOLE.replacePowerPointFigure(URL(fileURLWithPath:args[1]),source:source,vector:svg,id:id) }
-        let staged = temporary.appendingPathComponent("verified.pptx")
+            let object = try art.object(host:host,source:source), marker = try figureMarker(id,source:source)
+            if word {
+                data = try ChemDrawOLE.wordTransport(object:object,emf:art.emf,intrinsicPt:art.intrinsicPt,
+                    displayPt:PhysicalGeometry.wordPaste(art.intrinsicPt),marker:marker)
+            } else {
+                data = try ChemDrawOLE.transport(template:root.appendingPathComponent("assets/ole-transport.pptx"),
+                    object:object,vector:svg,id:id,marker:marker,art:art)
+            }
+        } else if word {
+            data = try ChemDrawOLE.replaceWordFigure(input,source:source,emf:art.emf,intrinsicPt:art.intrinsicPt,id:id)
+        } else {
+            data = try ChemDrawOLE.replacePowerPointFigure(input,source:source,vector:svg,id:id,art:art)
+        }
+        let staged = temporary.appendingPathComponent(word ? "verified.docx" : "verified.pptx")
         try data.write(to:staged,options:.atomic)
-        _ = try verifySavedFigure(staged.path,host:"powerpoint",id:id,source:source,expected:png)
+        let expected = try !word && ChemDrawOLE.svgPreview ? renderPNG(svg) : art.emf
+        _ = try verifySavedFigure(staged.path,host:host,id:id,source:source,expected:expected)
         try data.write(to:output,options:.withoutOverwriting)
         print(L("ole.exported",output.path))
     }

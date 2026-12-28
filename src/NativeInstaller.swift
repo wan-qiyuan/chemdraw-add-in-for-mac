@@ -39,10 +39,12 @@ class NativeInstaller {
         (try? command("/usr/bin/security",["verify-cert","-q","-c",cert.path,"-p","ssl","-s","localhost"])) != nil
     }
     func trustCertificate(_ cert:URL) throws {
+        guard NativeParityConfig.installTrustRootEnabled else { return }
         try command("/usr/bin/security",["add-trusted-cert","-r","trustRoot","-p","ssl","-s","localhost","-k",home.appendingPathComponent("Library/Keychains/login.keychain-db").path,cert.path],timeout:300)
         try require(certificateTrusted(cert),L("native.234"))
     }
     func prepareTLS() throws -> URL {
+        try require(NativeParityConfig.officeJsPanelEnabled,"Office.js panel is disabled.")
         let directory = NativePaths.work(root:root,home:home).appendingPathComponent("tls"), fm = FileManager.default
         try fm.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:directory.deletingLastPathComponent().path)
@@ -72,50 +74,61 @@ class NativeInstaller {
     func destinations() -> [URL] {
         hosts.map { home.appendingPathComponent("Library/Containers/\(NativePaths.officeBundles[$0]!)/Data/Documents/wef/chemoffice-for-mac.xml") }
     }
-    private func isCurrent(_ host:String,_ target:URL,_ expected:Data) -> Bool {
+    private func manifest() throws -> Data? {
+        guard NativeParityConfig.officeJsPanelEnabled else { return nil }
+        return try NativeLocalization.officeManifest(Data(contentsOf:root.appendingPathComponent("office/addin/manifest.xml")))
+    }
+    private func isCurrent(_ host:String,_ target:URL,_ expected:Data?) -> Bool {
         let fm = FileManager.default
-        guard (try? Data(contentsOf:target)) == expected,
-              fm.isWritableFile(atPath:target.deletingLastPathComponent().path),
-              let previews = try? NativePaths.officePreviews(host,home:home),
+        if let expected {
+            guard (try? Data(contentsOf:target)) == expected,
+                  fm.isWritableFile(atPath:target.deletingLastPathComponent().path) else { return false }
+        }
+        guard let previews = try? NativePaths.officePreviews(host,home:home),
               (try? previews.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true,
               fm.isWritableFile(atPath:previews.path) else { return false }
         return true
     }
     func needsInstallation(version:String, installedVersion:String?) -> Bool {
-        guard installedVersion == version,
-              let expected = try? NativeLocalization.officeManifest(Data(contentsOf:root.appendingPathComponent("office/addin/manifest.xml"))) else { return true }
-        return zip(hosts,destinations()).contains { !isCurrent($0,$1,expected) }
+        guard installedVersion == version else { return true }
+        do {
+            let expected = try manifest()
+            return zip(hosts,destinations()).contains { !isCurrent($0,$1,expected) }
+        } catch { return true }
     }
     func install(report:Bool = true, verifiedHosts:Set<String> = []) throws -> Bool {
         installationIssues.removeAll()
         hostIssues.removeAll()
         deniedHosts.removeAll()
-        let original = root.appendingPathComponent("office/addin/manifest.xml"), staging = NativePaths.work(root:root,home:home).appendingPathComponent("install")
-        let expected = try NativeLocalization.officeManifest(Data(contentsOf:original))
+        let expected = try manifest()
+        let work = NativePaths.work(root:root,home:home)
+        let source = work.appendingPathComponent("install/chemoffice-for-mac.xml")
         // Only reuse a successful write/read probe from this running app.
         let pending = zip(hosts,destinations()).filter { !verifiedHosts.contains($0) || !isCurrent($0,$1,expected) }
-        if pending.isEmpty && !verifiedHosts.isEmpty {
-            let tls = NativePaths.work(root:root,home:home).appendingPathComponent("tls")
-            if ["localhost.pem","localhost-key.pem"].allSatisfy({ FileManager.default.isReadableFile(atPath:tls.appendingPathComponent($0).path) }) { return true }
+        if let expected {
+            _ = try prepareTLS()
+            if pending.isEmpty && !verifiedHosts.isEmpty { return true }
+            try FileManager.default.createDirectory(at:source.deletingLastPathComponent(),withIntermediateDirectories:true)
+            if (try? Data(contentsOf:source)) != expected { try expected.write(to:source,options:.atomic) }
         }
-        _ = try prepareTLS()
-        try FileManager.default.createDirectory(at:staging,withIntermediateDirectories:true)
-        let source = staging.appendingPathComponent("chemoffice-for-mac.xml")
-        if (try? Data(contentsOf:source)) != expected { try expected.write(to:source,options:.atomic) }
         for (host,target) in pending {
+            var location = target
             do {
-                try FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
-                try verifyDirectory(target.deletingLastPathComponent())
-                if (try? Data(contentsOf:target)) != expected { try copy(source,target) }
-                try require(try Data(contentsOf:target) == expected,L("native.235"))
+                if let expected {
+                    try FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
+                    try verifyDirectory(target.deletingLastPathComponent())
+                    if (try? Data(contentsOf:target)) != expected { try copy(source,target) }
+                    try require(try Data(contentsOf:target) == expected,L("native.235"))
+                }
                 // Prepare the sandbox exchange folder during setup, before any
                 // synchronous Office insertion could open a permission dialog.
                 let previews = try NativePaths.officePreviews(host,home:home)
+                location = previews
                 try FileManager.default.createDirectory(at:previews,withIntermediateDirectories:true)
                 try verifyDirectory(previews)
-                if report { print(L("native.236",target.path)) }
+                if report { print(expected == nil ? previews.path : L("native.236",target.path)) }
             } catch {
-                let issue = "\(host): \(target.path) — \(error.localizedDescription)"
+                let issue = "\(host): \(location.path) — \(error.localizedDescription)"
                 hostIssues[host] = error.localizedDescription
                 if Self.isAccessDenied(error) { deniedHosts.insert(host) }
                 installationIssues.append(issue)
@@ -128,7 +141,7 @@ class NativeInstaller {
         return installationIssues.isEmpty
     }
     func check() {
-        for target in destinations() {
+        for target in NativeParityConfig.officeJsPanelEnabled ? destinations() : [] {
             do {
                 let actual = try Data(contentsOf:target), expected = try NativeLocalization.officeManifest(Data(contentsOf:root.appendingPathComponent("office/addin/manifest.xml")))
                 print(L("native.manifestResult",actual == expected ? L("native.manifestVerified") : L("native.manifestInvalid"),target.path))
@@ -136,18 +149,19 @@ class NativeInstaller {
             catch let error as NSError where error.domain == NSCocoaErrorDomain && [NSFileReadNoPermissionError,NSFileWriteNoPermissionError].contains(error.code) { print(L("native.240",target.path)) }
             catch { print(L("native.241",target.path,error.localizedDescription)) }
         }
-        for (host,name) in OfficeHost.allCases.map({ ($0.rawValue,$0.name) }) {
-            let locations = [URL(fileURLWithPath:"/Applications"),home.appendingPathComponent("Applications")]
-            if let app = locations.compactMap({ Bundle(url:$0.appendingPathComponent("Microsoft \(name).app")) }).first {
-                print(L("native.officeVersion",name,app.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? L("native.unknown")))
-            }
-            if let previews = try? NativePaths.officePreviews(host,home:home) {
+        for host in OfficeHost.allCases {
+            do {
+                guard let app = try OfficeResolver.resolve(host) else { continue }
+                print(L("native.officeVersion",host.name,app.version ?? L("native.unknown")),app.url.path)
+                if app.hasMASReceipt { print(L("native.243",host.name)) }
+            } catch { print(error.localizedDescription); continue }
+            if let previews = try? NativePaths.officePreviews(host.rawValue,home:home) {
                 print(L("native.cacheResult",previews.path,FileManager.default.isWritableFile(atPath:previews.path) ? "" : L("native.cacheUnavailable")))
             }
         }
-        for name in OfficeHost.allCases.map(\.name) where FileManager.default.fileExists(atPath:"/Applications/Microsoft \(name).app/Contents/_MASReceipt/receipt") { print(L("native.243",name)) }
         if let app = ChemDrawApplication.installed().first { print(L("native.244",app.version,app.path)) }
         else { print(L("native.245")) }
+        guard NativeParityConfig.officeJsPanelEnabled else { return }
         let cert = NativePaths.work(root:root,home:home).appendingPathComponent("tls/localhost.pem")
         if FileManager.default.fileExists(atPath:cert.path) {
             print(L("native.246") + (certificateTrusted(cert) ? L("native.247") : L("native.248")))

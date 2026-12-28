@@ -384,7 +384,11 @@ Your ChemDraw."
 369	ole.pasteFailed	src/NativeAutomation.swift	插入PowerPoint OLE对象失败：{0}	Inserting the PowerPoint OLE object failed: {0}		
 370	ole.focusFailed	src/NativeAutomation.swift	定位PowerPoint窗口失败：{0}	Locating the PowerPoint window failed: {0}		
 371	ole.writeDisabled	src/NativeBridge.swift	已保留ChemDraw编辑草稿。此开发版的OLE实时回写仍在验证，请使用OLE实验工具导出PPT副本。	The ChemDraw editing draft is retained. Live OLE write-back is under validation in this development build. Use the OLE experiment tool to export a PowerPoint copy.		
-372	ole.usage	src/NativeMain.swift	用法：ole-extract <PPTX> <CDX输出>；ole-export <PPTX> <CDX> <PPTX副本>；ole-new <CDX> <PPTX输出>	Usage: ole-extract <PPTX> <CDX output>; ole-export <PPTX> <CDX> <PPTX copy>; ole-new <CDX> <PPTX output>		
+372	ole.usage	src/NativeMain.swift	"ole-extract <PPTX> <CDX输出>
+[word-]ole-new <CDX> <输出> [--pdf <PDF>]
+[word-]ole-export <输入> <CDX> <输出> [--pdf <PDF>]"	"ole-extract <PPTX> <CDX output>
+[word-]ole-new <CDX> <output> [--pdf <PDF>]
+[word-]ole-export <input> <CDX> <output> [--pdf <PDF>]"		
 373	ole.newOutput	src/NativeMain.swift	请选择尚不存在的输出文件名，原文档和源文件会保留。	Choose a new output filename. The original document and source file are retained.		
 374	ole.exported	src/NativeMain.swift	已导出：{0}	Exported: {0}		
 375	native.revealDrawing	src/NativeAutomation.swift；src/EventMonitor.swift	绘图已打开，但无法自动定位到结构所在页面。请在ChemDraw中滚动到目标页，或再次双击继续编辑已保留的草稿。	The drawing is open, but its page could not be located automatically. Scroll to the drawing in ChemDraw, or double-click again to resume the retained draft.		

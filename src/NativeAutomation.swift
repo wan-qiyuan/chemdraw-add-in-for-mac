@@ -16,7 +16,11 @@ func command(_ executable: String, _ arguments: [String] = [], timeout: TimeInte
     let errorData = NSMutableData(), group = DispatchGroup()
     try process.run()
     group.enter()
-    DispatchQueue.global().async { errorData.append(errors.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+    let drainErrors = DispatchWorkItem {
+        errorData.append(errors.fileHandleForReading.readDataToEndOfFile())
+        group.leave()
+    }
+    DispatchQueue.global().async(execute:drainErrors)
     let timer = DispatchSource.makeTimerSource()
     timer.schedule(deadline:.now()+timeout)
     timer.setEventHandler { if process.isRunning { process.terminate() } }
@@ -44,6 +48,7 @@ protocol ChemistryAutomation: AnyObject {
     func captureOLE(_ document:String,target:String,host:String) throws -> Data
     func captureEditableOLE(_ document:String,target:String,host:String) throws -> Data?
     func transferOLE(_ action:String,arguments:[String],object:Data,vector:Data,host:String) throws
+    func transferOLE(_ action:String,arguments:[String],object:Data,vector:Data,host:String,artwork:WindowsPreview?,oldIntrinsicPt:CGSize?) throws
     func verifiedOLETransfer(_ document:String,id:String,source:Data,expected:Data,host:String) throws -> [String:Any]?
     func application() throws -> ChemDrawApplication
     func preferredApplication() throws -> ChemDrawApplication
@@ -61,6 +66,9 @@ protocol ChemistryAutomation: AnyObject {
     func activateOffice(_ host:String, _ document:String, _ id:String) throws -> String
 }
 extension ChemistryAutomation {
+    func transferOLE(_ action:String,arguments:[String],object:Data,vector:Data,host:String,artwork:WindowsPreview?,oldIntrinsicPt:CGSize?) throws {
+        try transferOLE(action,arguments:arguments,object:object,vector:vector,host:host)
+    }
     var supportsNativeOLE: Bool { false }
     var supportsNativeOLEWrite: Bool { false }
     func captureOLE(_ document:String, target:String) throws -> Data { throw ChemOfficeError(L("ole.unsupported")) }
@@ -153,7 +161,7 @@ class NativeAutomation: ChemistryAutomation {
                     return object
                 }
                 if fields == ["picture"] { capturedOLEPreparation = nil; return nil }
-                try require(fields.count == 6,L("ole.clipboard"))
+                try require(fields.count == 7,L("ole.clipboard"))
                 capturedOLEPreparation = (document,target,"ole",fields)
             }
             catch let error as UnsupportedChemDrawOLE { throw error }
@@ -184,6 +192,9 @@ class NativeAutomation: ChemistryAutomation {
         throw ChemOfficeError(L("ole.selectionInactive"))
     }
     func transferOLE(_ action:String, arguments:[String], object:Data, vector:Data) throws {
+        try transferPowerPoint(action,arguments:arguments,object:object,vector:vector,art:nil,oldIntrinsicPt:nil)
+    }
+    private func transferPowerPoint(_ action:String,arguments:[String],object:Data,vector:Data,art:WindowsPreview?,oldIntrinsicPt:CGSize?) throws {
         transferReceipt = nil
         try withClipboard(restoreFocus:true) {
             let captured = capturedOLEPreparation
@@ -194,16 +205,30 @@ class NativeAutomation: ChemistryAutomation {
             // deletion, so a second classification adds no write-back evidence.
             let kind = action == "ole-update" ? try (matchingCapture ? captured!.kind : office("ole-kind","powerpoint",[arguments[0],arguments[1]])) : ""
             if kind == "group" {
-                try transferPowerPointGroup(arguments,object:object,vector:vector)
+                try transferPowerPointGroup(arguments,object:object,vector:vector,art:art)
                 return
             }
-            let preparation:[String]
+            var preparation:[String]
             if action == "ole-update", matchingCapture { preparation = captured!.fields }
             else {
                 try focusOLEDocument(arguments[0])
                 preparation = try office(action+"-prepare","powerpoint",arguments).components(separatedBy:"\t")
             }
-            try require(preparation.count == 6,L("ole.clipboard"))
+            try require(preparation.count == 7,L("ole.clipboard"))
+            let oldHeight = preparation.removeLast()
+            let display:CGSize?
+            if let art {
+                let size:CGSize
+                if action == "ole-update" {
+                    guard let width = Double(preparation[4].replacingOccurrences(of:",",with:".")),
+                          let height = Double(oldHeight.replacingOccurrences(of:",",with:".")),
+                          width > 0, height > 0 else { throw ChemOfficeError(L("native.134")) }
+                    size = PhysicalGeometry.edit(oldDisplayPt:CGSize(width:width,height:height),
+                                                 oldIntrinsicPt:oldIntrinsicPt,newIntrinsicPt:art.intrinsicPt).displayPt
+                } else { size = PhysicalGeometry.powerPointPaste(art.intrinsicPt) }
+                display = size
+                preparation[4] = String(Double(size.width))
+            } else { display = nil }
             let pending = "CFM_OLE_PENDING:"+UUID().uuidString.lowercased()
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("CFM-OLE-"+UUID().uuidString).appendingPathExtension("pptx")
             var openedTransport = false
@@ -212,7 +237,7 @@ class NativeAutomation: ChemistryAutomation {
                 try? FileManager.default.removeItem(at:temporary)
             }
             do {
-                try ChemDrawOLE.transport(template:root.appendingPathComponent("assets/ole-transport.pptx"),object:object,vector:vector,id:arguments[1],marker:arguments[2],preview:transportPreview(vector)).write(to:temporary,options:.atomic)
+                try ChemDrawOLE.transport(template:root.appendingPathComponent("assets/ole-transport.pptx"),object:object,vector:vector,id:arguments[1],marker:arguments[2],preview:art == nil ? transportPreview(vector) : nil,art:art,displayPt:display).write(to:temporary,options:.atomic)
                 try command(monitor,["--open-document-background",OfficeHost.powerpoint.bundle,temporary.path])
                 openedTransport = true
                 let destination = try office("ole-transport-copy-close","powerpoint",[temporary.path,arguments[1],arguments[0]])
@@ -248,7 +273,7 @@ class NativeAutomation: ChemistryAutomation {
         try require(fields.count == 6,L("ole.clipboard"))
         return try body(file,fields)
     }
-    private func transferPowerPointGroup(_ arguments:[String],object:Data,vector:Data) throws {
+    private func transferPowerPointGroup(_ arguments:[String],object:Data,vector:Data,art:WindowsPreview?) throws {
         let pending = "CFM_OLE_PENDING:"+UUID().uuidString.lowercased()
         let directory = try oleTransportDirectory("powerpoint")
         let transport = directory.appendingPathComponent("CFM-group-update-"+UUID().uuidString).appendingPathExtension("pptx")
@@ -259,7 +284,7 @@ class NativeAutomation: ChemistryAutomation {
         }
         try withPowerPointGroupSnapshot(arguments[0],target:arguments[1]) { snapshot,preparation in
             let source = try CompoundFile(object).chemdrawSource()
-            try ChemDrawOLE.powerPointGroupTransport(snapshot,source:source,vector:vector,id:arguments[1],pending:pending).write(to:transport,options:.atomic)
+            try ChemDrawOLE.powerPointGroupTransport(snapshot,source:source,vector:vector,id:arguments[1],pending:pending,art:art).write(to:transport,options:.atomic)
             do {
                 try command(monitor,["--open-document-background",OfficeHost.powerpoint.bundle,transport.path])
                 openedTransport = true
@@ -272,7 +297,7 @@ class NativeAutomation: ChemistryAutomation {
                 let dimensions = try withPowerPointGroupSnapshot(arguments[0],target:pending) { staged,_ -> [Double] in
                     try require(try CompoundFile(ChemDrawOLE.singlePowerPointGroupObject(staged)).chemdrawSource() == source,L("native.133"))
                     let figure = try readSavedFigure(staged.path,host:"powerpoint",id:arguments[1])
-                    _ = try previewAgreement(figure.preview,transportPreview(vector))
+                    _ = try previewAgreement(figure.preview,(!ChemDrawOLE.svgPreview ? art?.emf : nil) ?? transportPreview(vector))
                     return figure.dimensions.map { $0/12700 }
                 }
                 try require(dimensions.count == 2,L("native.134"))
@@ -299,10 +324,16 @@ class NativeAutomation: ChemistryAutomation {
         }
     }
     func transferOLE(_ action:String,arguments:[String],object:Data,vector:Data,host:String) throws {
-        if host == "powerpoint" { try transferOLE(action,arguments:arguments,object:object,vector:vector); return }
+        try transferOLE(action,arguments:arguments,object:object,vector:vector,host:host,artwork:nil,oldIntrinsicPt:nil)
+    }
+    func transferOLE(_ action:String,arguments:[String],object:Data,vector:Data,host:String,artwork:WindowsPreview?,oldIntrinsicPt:CGSize?) throws {
+        if host == "powerpoint" {
+            try transferPowerPoint(action,arguments:arguments,object:object,vector:vector,art:artwork,oldIntrinsicPt:oldIntrinsicPt)
+            return
+        }
         if host == "excel" { try transferExcelOLE(action,arguments:arguments,object:object,vector:vector); return }
         try require(host == "word",L("ole.unsupported"))
-        if action == "ole-update" { try updateWordOLE(arguments,object:object,vector:vector); return }
+        if action == "ole-update" { try updateWordOLE(arguments,object:object,vector:vector,art:artwork,oldIntrinsicPt:oldIntrinsicPt); return }
         transferReceipt = nil
         try withClipboard {
             let pending = "CFM_OLE_PENDING:"+UUID().uuidString.lowercased()
@@ -313,11 +344,17 @@ class NativeAutomation: ChemistryAutomation {
             let temporary = directory.appendingPathComponent("ole-"+UUID().uuidString).appendingPathExtension("docx")
             defer { try? FileManager.default.removeItem(at:temporary) }
             do {
-                let preparation = try office(action+"-prepare",host,arguments+[anchor]).components(separatedBy:"\t")
+                var preparation = try office(action+"-prepare",host,arguments+[anchor]).components(separatedBy:"\t")
                 try require(preparation.count == 3,L("ole.clipboard"))
-                try ChemDrawOLE.wordTransport(object:object,vector:vector,marker:pending,bookmark:bookmark,preview:transportPreview(vector)).write(to:temporary,options:.atomic)
+                if let art = artwork {
+                    let display = PhysicalGeometry.wordPaste(art.intrinsicPt)
+                    preparation[1] = String(Double(display.width))
+                    try ChemDrawOLE.wordTransport(object:object,emf:art.emf,intrinsicPt:art.intrinsicPt,displayPt:display,marker:pending,bookmark:bookmark).write(to:temporary,options:.atomic)
+                } else {
+                    try ChemDrawOLE.wordTransport(object:object,vector:vector,marker:pending,bookmark:bookmark,preview:transportPreview(vector)).write(to:temporary,options:.atomic)
+                }
                 try require(try office("ole-import-stage",host,arguments+[anchor,temporary.path,bookmark,pending]+preparation) == "staged",L("ole.clipboard"))
-                let actual = try clipboardOLE(), source = try CompoundFile(actual).chemdrawSource()
+                let actual = try clipboardOLE(), source = try wordReadback(actual,art:artwork)
                 try require(try source == CompoundFile(object).chemdrawSource(),L("ole.clipboard"))
                 let fields = try office(action+"-commit",host,arguments+[pending,anchor,preparation[2]]).components(separatedBy:"\t")
                 try require(fields.count == 3 && fields[0] == arguments[2],L("ole.clipboard"))
@@ -327,7 +364,12 @@ class NativeAutomation: ChemistryAutomation {
             }
         }
     }
-    private func updateWordOLE(_ arguments:[String],object:Data,vector:Data) throws {
+    private func wordReadback(_ bytes:Data,art:WindowsPreview?) throws -> Data {
+        let storage = try CompoundFile(bytes)
+        if let art { try require(try storage.stream("\u{3}EPRINT") == art.emf,L("ole.clipboard")) }
+        return try storage.chemdrawSource()
+    }
+    private func updateWordOLE(_ arguments:[String],object:Data,vector:Data,art:WindowsPreview?,oldIntrinsicPt:CGSize?) throws {
         transferReceipt = nil
         try withClipboard {
             let pending = "CFM_OLE_PENDING:"+UUID().uuidString.lowercased()
@@ -340,25 +382,34 @@ class NativeAutomation: ChemistryAutomation {
             defer { try? FileManager.default.removeItem(at:transport) }
             let source = try CompoundFile(object).chemdrawSource()
             let target = try office("inspect","word",Array(arguments.prefix(2))).components(separatedBy:"\t")
-            guard target.count == 3, let width = Double(target[1].replacingOccurrences(of:",",with:".")),
-                  width.isFinite, width > 0 else { throw ChemOfficeError(L("native.134")) }
-            // Word may retain the imported VML dimensions across the staged OLE paste.
-            try ChemDrawOLE.wordTransport(object:object,vector:vector,marker:pending,bookmark:bookmark,preview:transportPreview(vector),width:width).write(to:transport,options:.atomic)
+            guard target.count == 3, let oldWidth = Double(target[1].replacingOccurrences(of:",",with:".")),
+                  let oldHeight = Double(target[2].replacingOccurrences(of:",",with:".")),
+                  oldWidth.isFinite, oldWidth > 0 else { throw ChemOfficeError(L("native.134")) }
+            let width:Double
+            if let art {
+                let display = PhysicalGeometry.edit(oldDisplayPt:CGSize(width:oldWidth,height:oldHeight),
+                                                     oldIntrinsicPt:oldIntrinsicPt,newIntrinsicPt:art.intrinsicPt).displayPt
+                width = display.width
+                try ChemDrawOLE.wordTransport(object:object,emf:art.emf,intrinsicPt:art.intrinsicPt,displayPt:display,marker:pending,bookmark:bookmark).write(to:transport,options:.atomic)
+            } else {
+                width = oldWidth
+                try ChemDrawOLE.wordTransport(object:object,vector:vector,marker:pending,bookmark:bookmark,preview:transportPreview(vector),width:width).write(to:transport,options:.atomic)
+            }
             var preparation = [String](), staged = false
             do {
                 // Stage and size outside the user's document. The hidden Word
                 // document also retains a formatted copy of the original OLE.
-                preparation = try office("ole-update-stage","word",arguments+[transport.path,bookmark,pending,scratchID]).components(separatedBy:"\t")
+                preparation = try office("ole-update-stage","word",arguments+[transport.path,bookmark,pending,scratchID,String(width)]).components(separatedBy:"\t")
                 staged = true
                 try require(preparation.count == 5,L("ole.clipboard"))
                 documentHints["word:"+arguments[0]] = arguments[0]+"|"+preparation[2]+"|"+preparation[4]
                 scratch += "|"+preparation[3]+"|"+preparation[4]
-                try require(try CompoundFile(clipboardOLE()).chemdrawSource() == source,L("ole.clipboard"))
+                try require(try wordReadback(clipboardOLE(),art:art) == source,L("ole.clipboard"))
                 let fields = try office("ole-update-replace","word",arguments+[scratch]+Array(preparation.prefix(2))+[pending]).components(separatedBy:"\t")
                 try require(fields.count == 3 && fields[0] == arguments[2],L("ole.clipboard"))
                 guard let pastedWidth = Double(fields[1].replacingOccurrences(of:",",with:".")),
                       abs(pastedWidth - width) <= 0.5 else { throw ChemOfficeError(L("native.134")) }
-                try require(try CompoundFile(clipboardOLE()).chemdrawSource() == source,L("ole.clipboard"))
+                try require(try wordReadback(clipboardOLE(),art:art) == source,L("ole.clipboard"))
                 NSPasteboard.general.clearContents()
                 let hint = try office("ole-update-release","word",[scratch,arguments[0]]).components(separatedBy:"\t")
                 if hint.count == 2 { documentHints["word:"+arguments[0]] = arguments[0]+"|"+hint[0]+"|"+hint[1] }
@@ -415,9 +466,8 @@ class NativeAutomation: ChemistryAutomation {
         try require(receipt.host == host && receipt.document == document && receipt.id == id && receipt.source == source,L("native.133"))
         try require(try receipt.fields[0] == figureMarker(id,source:source),L("native.133"))
         guard let width = Double(receipt.fields[1].replacingOccurrences(of:",",with:".")),
-              let height = Double(receipt.fields[2].replacingOccurrences(of:",",with:".")), width > 0, height > 0,
-              let image = NSBitmapImageRep(data:expected), image.pixelsWide > 0, image.pixelsHigh > 0 else { throw ChemOfficeError(L("native.134")) }
-        try require(abs(height/width/(Double(image.pixelsHigh)/Double(image.pixelsWide))-1) <= 0.005,L("native.135"))
+              let height = Double(receipt.fields[2].replacingOccurrences(of:",",with:".")), width > 0, height > 0 else { throw ChemOfficeError(L("native.134")) }
+        try require(abs(height/width/(try previewAspect(expected))-1) <= 0.005,L("native.135"))
         return ["verification":"open-document","source_bytes":source.count,"source_revision_verified":true,"display_size_points":[width,height],"ole_readback":"staged-before-commit"]
     }
     let root: URL
@@ -680,7 +730,8 @@ class NativeAutomation: ChemistryAutomation {
         // This adapter was validated against the 26.x preview component. Its
         // context entry point is not a documented third-party SDK contract.
         guard let bundle = Bundle(url:sdk),
-              (bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)?.hasPrefix("26.") == true,
+              let sdkVersion = bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
+              sdkVersion.hasPrefix("25.") || sdkVersion.hasPrefix("26."),
               bundle.executableURL.map({ FileManager.default.isExecutableFile(atPath:$0.path) }) == true else { return nil }
         return sdk
     }

@@ -375,7 +375,7 @@ enum NativeStrings {
         "ole.pasteFailed": ["en":"Inserting the PowerPoint OLE object failed: {0}","zh":"插入PowerPoint OLE对象失败：{0}"],
         "ole.focusFailed": ["en":"Locating the PowerPoint window failed: {0}","zh":"定位PowerPoint窗口失败：{0}"],
         "ole.writeDisabled": ["en":"The ChemDraw editing draft is retained. Live OLE write-back is under validation in this development build. Use the OLE experiment tool to export a PowerPoint copy.","zh":"已保留ChemDraw编辑草稿。此开发版的OLE实时回写仍在验证，请使用OLE实验工具导出PPT副本。"],
-        "ole.usage": ["en":"Usage: ole-extract <PPTX> <CDX output>; ole-export <PPTX> <CDX> <PPTX copy>; ole-new <CDX> <PPTX output>","zh":"用法：ole-extract <PPTX> <CDX输出>；ole-export <PPTX> <CDX> <PPTX副本>；ole-new <CDX> <PPTX输出>"],
+        "ole.usage": ["en":"ole-extract <PPTX> <CDX output>\n[word-]ole-new <CDX> <output> [--pdf <PDF>]\n[word-]ole-export <input> <CDX> <output> [--pdf <PDF>]","zh":"ole-extract <PPTX> <CDX输出>\n[word-]ole-new <CDX> <输出> [--pdf <PDF>]\n[word-]ole-export <输入> <CDX> <输出> [--pdf <PDF>]"],
         "ole.newOutput": ["en":"Choose a new output filename. The original document and source file are retained.","zh":"请选择尚不存在的输出文件名，原文档和源文件会保留。"],
         "ole.exported": ["en":"Exported: {0}","zh":"已导出：{0}"],
         "native.revealDrawing": ["en":"The drawing is open, but its page could not be located automatically. Scroll to the drawing in ChemDraw, or double-click again to resume the retained draft.","zh":"绘图已打开，但无法自动定位到结构所在页面。请在ChemDraw中滚动到目标页，或再次双击继续编辑已保留的草稿。"],

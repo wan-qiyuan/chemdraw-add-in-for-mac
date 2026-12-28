@@ -415,7 +415,11 @@ func renderImage(_ data: Data, width: Int = 1024) throws -> NSBitmapImageRep {
     return bitmap
 }
 func renderPNG(_ svg: Data) throws -> Data {
-    guard let png = try renderImage(svg).representation(using: .png, properties: [:]) else { throw ChemOfficeError(L("native.197")) }
+    try renderPNG(svg,widthPt:0)
+}
+func renderPNG(_ svg:Data,widthPt:Double,dpi:Double = 600) throws -> Data {
+    let pixels = Int(min(4096,max(1024,ceil(widthPt*dpi/72))))
+    guard let png = try renderImage(svg,width:pixels).representation(using: .png, properties: [:]) else { throw ChemOfficeError(L("native.197")) }
     return png
 }
 // ChemDraw cannot export SVG artwork from a document with no objects. Keep a
@@ -423,7 +427,16 @@ func renderPNG(_ svg: Data) throws -> Data {
 func blankDrawingSVG() -> Data {
     Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\" fill=\"white\"/></svg>".utf8)
 }
+func previewAspect(_ data:Data) throws -> Double {
+    if let frame = PhysicalGeometry.emf(data) { return frame.height/frame.width }
+    guard let image = NSBitmapImageRep(data:data), image.pixelsWide > 0, image.pixelsHigh > 0 else { throw ChemOfficeError(L("native.134")) }
+    return Double(image.pixelsHigh)/Double(image.pixelsWide)
+}
 func previewAgreement(_ actual: Data, _ expected: Data) throws -> [String:Any] {
+    if let frame = PhysicalGeometry.emf(actual) {
+        try require(actual == expected,L("native.135"))
+        return ["emf_verified":true,"frame_points":[frame.width,frame.height]]
+    }
     let a = try renderImage(actual), b = try renderImage(expected)
     try require(a.pixelsHigh == b.pixelsHigh, L("native.198"))
     let width = a.pixelsWide, height = a.pixelsHigh
@@ -572,7 +585,11 @@ func readSavedFigure(_ document: String, host: String, id: String) throws -> Sav
         let rawOLE = attribute(relationships[0],"Target")
         let base = URL(fileURLWithPath:"/"+directory,isDirectory:true)
         let olePart = URL(fileURLWithPath:rawOLE,relativeTo:base).standardizedFileURL.path.dropFirst()
-        let source = try CompoundFile(archive.read(String(olePart))).chemdrawSource()
+        let storage = try CompoundFile(archive.read(String(olePart)))
+        let source = try storage.chemdrawSource()
+        if target.lowercased().hasSuffix(".emf"), let art = try storage.powerPointPreview() {
+            try require(art.emf == preview,L("ole.storage"))
+        }
         if let revision = try figureRevision(metadata) { try require(sha256(source) == revision,L("native.223")) }
         let extent = try nodes(drawing,"./*[local-name()='xfrm']/*[local-name()='ext']").first
         let dimensions: [Double] = extent.map { [Double(attribute($0,"cx")) ?? 0.0,Double(attribute($0,"cy")) ?? 0.0] } ?? []
@@ -598,6 +615,16 @@ func verifySavedFigure(_ document: String, host: String, id: String, source: Dat
     try require(saved.source == source, L("native.226"))
     if let aspect = saved.aspect {
         try require(saved.dimensions.count == 2 && saved.dimensions.min()! > 0 && abs((saved.dimensions[1]/saved.dimensions[0])/aspect-1) <= 0.005, L("native.227"))
+    }
+    if let frame = PhysicalGeometry.emf(saved.preview), expected.starts(with:[137,80,78,71,13,10,26,10]) {
+        // Older callers retain only the PNG reference. Verify the native cache
+        // against the media before comparing the reference canvas proportions.
+        if host == "powerpoint", let part = saved.evidence["embedded_part"] as? String {
+            let storage = try CompoundFile(OfficeArchive(URL(fileURLWithPath:document)).read(part))
+            try require(try storage.powerPointPreview()?.emf == saved.preview,L("ole.storage"))
+        }
+        try require(abs(frame.height/frame.width/(try previewAspect(expected))-1) <= 0.005,L("native.135"))
+        return saved.evidence.merging(["emf_verified":true,"frame_points":[frame.width,frame.height]]) { _,new in new }
     }
     return try saved.evidence.merging(previewAgreement(saved.preview,expected)) { _,new in new }
 }

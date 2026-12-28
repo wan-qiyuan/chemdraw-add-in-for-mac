@@ -67,6 +67,7 @@ import Cocoa
             return try small.replacing([compIndex:comp])
         }
         let windows = try windowsObject(x64ID)
+        try windowsParity(source:source,legacy:windowsObject("ChemDraw.Document.6.0"))
         try check(ChemDrawOLE.mayContainProgramID(windows),"Clipboard rejected a Windows 64-bit drawing")
         try check(try CompoundFile(windows).chemdrawSource() == source,"Windows CDX extraction changed the source")
         for invalid in ["Other.Document.6.0","ChemDraw_x64.Document.6.0\"","ChemDraw_x64.Document."] {
@@ -75,11 +76,13 @@ import Cocoa
         let windowsEdit = try ChemDrawOLE.create(source:largeSource,preview:preview,original:windows)
         try check(try CompoundFile(windowsEdit).read(compIndex) == CompoundFile(windows).read(compIndex),"Editing changed Windows class metadata")
         try rejects("CDXML as native OLE source") { _ = try ChemDrawOLE.create(source:Data("<CDXML/>".utf8),preview:preview) }
-        let board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
-        try ChemDrawOLE.putClipboard(original,board:board)
-        try check(board.data(forType:ChemDrawOLE.objectType) == original,"Pasteboard OLE changed")
-        try check(board.data(forType:ChemDrawOLE.descriptorType)?.subdata(in:4..<20) == ChemDrawOLE.classID,"Object descriptor has the wrong class")
+        if ProcessInfo.processInfo.environment["CFM_PURE_SWIFT"] != "1" {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            try ChemDrawOLE.putClipboard(original,board:board)
+            try check(board.data(forType:ChemDrawOLE.objectType) == original,"Pasteboard OLE changed")
+            try check(board.data(forType:ChemDrawOLE.descriptorType)?.subdata(in:4..<20) == ChemDrawOLE.classID,"Object descriptor has the wrong class")
+        }
         let root = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
         let id = UUID().uuidString.lowercased(), marker = try figureMarker(id,source:source)
         for host in ["word","excel"] {
@@ -88,7 +91,7 @@ import Cocoa
             try package.write(to:file); defer { try? FileManager.default.removeItem(at:file) }
             let figure = try readSavedFigure(file.path,host:host,id:id)
             try check(figure.source == source && figure.evidence["ole_object"] as? Bool == true,"\(host) transport contains a picture instead of native source")
-            try check(figure.evidence["prog_id"] as? String == "ChemDraw.Document.6.0","\(host) transport lost the Windows class")
+            try check(figure.evidence["prog_id"] as? String == x64ID,"\(host) transport lost the Windows class")
             _ = try previewAgreement(figure.preview,preview)
             try check(figure.dimensions.count == 2 && figure.dimensions.allSatisfy { $0 > 0 },"\(host) OLE has invalid dimensions")
             let archive = try OfficeArchive(file)
@@ -126,7 +129,7 @@ import Cocoa
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("pptx")
         try package.write(to:temporary); defer { try? FileManager.default.removeItem(at:temporary) }
         let figure = try readSavedFigure(temporary.path,host:"powerpoint",id:id)
-        try check(figure.source == source && figure.evidence["prog_id"] as? String == "ChemDraw.Document.6.0","PPT transport lost the native class or source")
+        try check(figure.source == source && figure.evidence["prog_id"] as? String == x64ID,"PPT transport lost the native class or source")
         try check(try decodeSource(readCarrier(figure.preview)).source == source,"PPT vector preview lost the editable source")
         let archive = try OfficeArchive(temporary)
         // Check the edited Windows class, source and supplied preview together.
@@ -168,7 +171,7 @@ import Cocoa
         defer { try? FileManager.default.removeItem(at:editedFile) }
         try ChemDrawOLE.replacePowerPointFigure(temporary,source:updatedSource,vector:blankDrawingSVG(),id:updatedID).write(to:editedFile)
         let updated = try readSavedFigure(editedFile.path,host:"powerpoint",id:updatedID)
-        try check(updated.source == updatedSource && updated.evidence["prog_id"] as? String == "ChemDraw.Document.6.0","Editing lost the OLE class or source")
+        try check(updated.source == updatedSource && updated.evidence["prog_id"] as? String == x64ID,"Editing lost the OLE class or source")
         let editedArchive = try OfficeArchive(editedFile)
         try check(try editedArchive.read("ppt/presentation.xml") == archive.read("ppt/presentation.xml"),"Editing changed the presentation structure")
         try check(editedArchive.entries["ppt/embeddings/chemdraw.bin"] == nil,"Editing retained an unused previous structure")
@@ -220,5 +223,107 @@ import Cocoa
         }
         try rejects("group containing multiple ChemDraw objects") { _ = try ChemDrawOLE.singlePowerPointGroupObject(sharedInput) }
         print("Passed \(passed) OLE checks")
+    }
+}
+
+extension OLETests {
+    static func windowsParity(source:Data,legacy:Data) throws {
+        let size = CGSize(width:144,height:72), doubled = CGSize(width:288,height:144)
+        let reduced = CGSize(width:108,height:54)
+        try check(PhysicalGeometry.wordPaste(size) == size && PhysicalGeometry.powerPointPaste(size) == size,"Physical paste scaled a small drawing")
+        let a4 = PhysicalGeometry.wordPaste(CGSize(width:436.8,height:420.45))
+        try check(abs(a4.width-415.3) < 0.001 && abs(a4.height/a4.width-420.45/436.8) < 0.0001,"A4 fit distorted the drawing")
+        try check(PhysicalGeometry.powerPointPaste(CGSize(width:900,height:900)) == CGSize(width:405,height:405),"Slide height was ignored")
+        try check(PhysicalGeometry.powerPointPaste(CGSize(width:1440,height:200)) == CGSize(width:720,height:100),"Slide width was ignored")
+        for (before,after) in [(size,doubled),(reduced,CGSize(width:216,height:108))] {
+            let result = PhysicalGeometry.edit(oldDisplayPt:before,oldIntrinsicPt:size,newIntrinsicPt:doubled)
+            try check(!result.anisotropic && result.displayPt == after,"Edit lost user scale")
+        }
+        let stretched = PhysicalGeometry.edit(oldDisplayPt:CGSize(width:108,height:72),oldIntrinsicPt:size,newIntrinsicPt:doubled)
+        try check(stretched.anisotropic && stretched.displayPt == CGSize(width:216,height:108),"Anisotropic edit stretched artwork")
+        try check(PhysicalGeometry.edit(oldDisplayPt:reduced,oldIntrinsicPt:nil,newIntrinsicPt:doubled).displayPt == doubled,"Legacy fallback guessed a scale")
+        try check(PhysicalGeometry.edit(oldDisplayPt:size,oldIntrinsicPt:size,newIntrinsicPt:CGSize(width:6000,height:3000)).displayPt == CGSize(width:2000,height:1000),"Oversize clamp changed aspect")
+        var cdx = Data(source.prefix(22))
+        cdx.appendLE(0x8000,count:2); cdx.appendLE(1)
+        cdx.appendLE(0x0204,count:2); cdx.appendLE(16,count:2)
+        for n in [-36,-72,36,72] { cdx.appendLE(n*65536) }
+        try check(PhysicalGeometry.cdx(cdx) == size && PhysicalGeometry.cdx(cdx.dropLast()) == nil,"CDX signed bounds or truncation")
+        func artwork(_ size:CGSize) throws -> WindowsPreview {
+            let scene = VectorScene(boundsPt:CGRect(origin:.zero,size:size),ops:[],hasTranslucentOps:false)
+            return WindowsPreview(emf:try NativeEMF.encode(scene:scene,mode:.dual).data,intrinsicPt:size)
+        }
+        let art = try artwork(size), next = try artwork(doubled)
+        try check(PhysicalGeometry.emf(art.emf) == size,"EMF frame conversion")
+        var bad = art.emf; bad.putLE(0,at:32)
+        try check(PhysicalGeometry.emf(bad) == nil,"Zero EMF frame accepted")
+        try rejects("different EMF preview") { _ = try previewAgreement(art.emf,next.emf) }
+        let word = try CompoundFile(art.object(host:"word",source:source))
+        let ppt = try CompoundFile(art.object(host:"powerpoint",source:source))
+        for storage in [word,ppt] {
+            let comp = try storage.stream("\u{1}CompObj")!
+            try check(try storage.chemdrawObject().programID == "ChemDraw_x64.Document.6.0" && comp.count == 137,"Incorrect Windows identity")
+            try check(comp.prefix(28) == Data([1,0,254,255,3,10,0,0,255,255,255,255])+ChemDrawOLE.classID && comp.suffix(16) == Data([244,57,178,113])+Data(count:12),"CompObj header or trailer changed")
+            try check(try storage.stream("\u{1}Ole") == Data([1,0,0,2])+Data(count:16),"Invalid Ole stream")
+        }
+        try check(try word.stream("\u{3}ObjInfo") == Data([0,0,3,0,13,0]) && word.stream("\u{3}EPRINT") == art.emf,"Word profile mismatch")
+        let pres = try ppt.stream("\u{2}OlePres000")!
+        let unwrapped = ChemDrawOLE.unwrapWMFC(Data(pres.dropFirst(40)))
+        try check(try PhysicalGeometry.olePres(pres) == size && pres.integer(4,4) == 14 && pres.integer(36,4) == pres.count-40 && unwrapped == art.emf,"PowerPoint WMFC EMF header or payload mismatch")
+        try check(try ppt.powerPointPreview()?.emf == art.emf,"PowerPoint WMFC preview unwrap mismatch")
+        var empty = Data()
+        for n in [0xffffffff,3,4,1,0xffffffff,2,0,0,0,0] { empty.appendLE(n) }
+        try check(try ppt.stream("\u{2}OlePres001") == empty,"Empty metafile header changed")
+        let custom = try CompoundFile(CompoundFile(legacy).updating(["Vendor":Data(count:5000),"\u{3}ObjInfo":Data([42])]))
+        let edited = try CompoundFile(art.object(host:"word",source:cdx,original:custom.bytes))
+        try check(try edited.chemdrawObject().programID == "ChemDraw.Document.6.0","32-bit class changed")
+        for name in ["Vendor","\u{1}CompObj","\u{3}ObjInfo","\u{2}OlePres000"] {
+            try check(try edited.stream(name) == custom.stream(name),"Lost legacy stream "+name)
+        }
+        let root = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
+        let id = UUID().uuidString.lowercased(), marker = try figureMarker(id,source:source)
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"144\" height=\"72\" viewBox=\"0 0 144 72\"><rect width=\"144\" height=\"72\"/></svg>".utf8)
+        let png = try renderPNG(svg,widthPt:144)
+        try check(try png.integer(16,4,bigEndian:true) == 1200,"Fallback PNG did not reach 600 DPI")
+        for host in ["word","powerpoint"] {
+            let isWord = host == "word"
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:file) }
+            let package = try isWord
+                ? ChemDrawOLE.wordTransport(object:word.bytes,emf:art.emf,intrinsicPt:size,displayPt:reduced,marker:marker)
+                : ChemDrawOLE.transport(template:root.appendingPathComponent("assets/ole-transport.pptx"),object:ppt.bytes,vector:svg,id:id,marker:marker,art:art,displayPt:reduced)
+            try package.write(to:file)
+            let archive = try OfficeArchive(file)
+            let saved = try readSavedFigure(file.path,host:host,id:id)
+            try check(saved.dimensions == [108*12700.0,54*12700.0],"Wrong display EMU")
+            if isWord || !ChemDrawOLE.svgPreview {
+                try check(try saved.preview == art.emf && archive.read((isWord ? "word":"ppt")+"/media/chemdraw.emf") == art.emf,"EMF media mismatch")
+                _ = try verifySavedFigure(file.path,host:host,id:id,source:source,expected:art.emf)
+                _ = try verifySavedFigure(file.path,host:host,id:id,source:source,expected:png)
+                var parts = [String:Data]()
+                for name in archive.entries.keys { parts[name] = try archive.read(name) }
+                parts[(isWord ? "word":"ppt")+"/media/chemdraw.emf"] = next.emf
+                let damaged = file.appendingPathExtension("damaged")
+                defer { try? FileManager.default.removeItem(at:damaged) }
+                try zipPackage(parts).write(to:damaged)
+                try rejects("media different from embedded EMF") { _ = try readSavedFigure(damaged.path,host:host,id:id) }
+            } else {
+                try check(archive.entries["ppt/media/chemdraw.svg"] != nil && archive.entries["ppt/media/chemdraw.png"] != nil,"Missing SVG and PNG pair")
+            }
+            if isWord {
+                let object = try nodes(xml(archive.read("word/document.xml")),"//*[local-name()='object']")[0]
+                try check(PhysicalGeometry.wordOriginal(object) == size && localAttribute(object,"dxaOrig") == "2880" && localAttribute(object,"dyaOrig") == "1440","Intrinsic twips lost")
+            }
+            let updated = try isWord
+                ? ChemDrawOLE.replaceWordFigure(file,source:cdx,emf:next.emf,intrinsicPt:doubled,id:id)
+                : ChemDrawOLE.replacePowerPointFigure(file,source:cdx,vector:svg,id:id,art:next)
+            try updated.write(to:file)
+            let figure = try readSavedFigure(file.path,host:host,id:id)
+            if !isWord && ChemDrawOLE.svgPreview {
+                let result = try OfficeArchive(file)
+                let name = result.entries.keys.first { $0.hasPrefix("ppt/media/") && $0.hasSuffix(".png") }!
+                try check(try result.read(name).integer(16,4,bigEndian:true) == 1800,"SVG fallback ignored edited display width")
+            }
+            try check(figure.source == cdx && figure.dimensions == [216*12700.0,108*12700.0],"Package edit lost 75% user scale")
+        }
     }
 }

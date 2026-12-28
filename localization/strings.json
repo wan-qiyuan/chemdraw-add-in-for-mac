@@ -2685,8 +2685,8 @@
     ]
   },
   "ole.usage": {
-    "zh": "用法：ole-extract <PPTX> <CDX输出>；ole-export <PPTX> <CDX> <PPTX副本>；ole-new <CDX> <PPTX输出>",
-    "en": "Usage: ole-extract <PPTX> <CDX output>; ole-export <PPTX> <CDX> <PPTX copy>; ole-new <CDX> <PPTX output>",
+    "zh": "ole-extract <PPTX> <CDX输出>\n[word-]ole-new <CDX> <输出> [--pdf <PDF>]\n[word-]ole-export <输入> <CDX> <输出> [--pdf <PDF>]",
+    "en": "ole-extract <PPTX> <CDX output>\n[word-]ole-new <CDX> <output> [--pdf <PDF>]\n[word-]ole-export <input> <CDX> <output> [--pdf <PDF>]",
     "locations": [
       "src/NativeMain.swift"
     ]

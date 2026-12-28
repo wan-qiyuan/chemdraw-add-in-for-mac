@@ -89,7 +89,8 @@ if CommandLine.arguments.count == 4 && ["--open-document","--open-document-backg
         let url = URL(fileURLWithPath: identifier)
         applicationURL = ChemDrawApplication.inspect(url) == nil ? nil : url
     } else if let host = OfficeHost(bundle: identifier) {
-        applicationURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: host.bundle)
+        do { applicationURL = try OfficeResolver.resolve(host)?.url }
+        catch { fputs(error.localizedDescription + "\n",stderr); exit(2) }
     } else {
         applicationURL = nil
     }

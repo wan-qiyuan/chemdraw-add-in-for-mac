@@ -360,7 +360,7 @@ on run argv
                     if my matchesDocument(active presentation, item 4 of argv) then return "ready"
                     return "copied"
                 end if
-                return (slide ID of s as string) & tab & ((count shapes of s) as string) & tab & (left position of pictureProperties as string) & tab & (top of pictureProperties as string) & tab & (width of pictureProperties as string) & tab & (rotation of pictureProperties as string)
+                return (slide ID of s as string) & tab & ((count shapes of s) as string) & tab & (left position of pictureProperties as string) & tab & (top of pictureProperties as string) & tab & (width of pictureProperties as string) & tab & (rotation of pictureProperties as string) & tab & (height of pictureProperties as string)
             else
                 set name of pic to item 4 of argv
             end if
@@ -375,6 +375,7 @@ on run argv
                 set pictureLeft to 120
                 set pictureTop to 120
                 set pictureWidth to 400
+                set pictureHeight to 0
                 set pictureRotation to 0
             else
                 set namesIndex to my figureIndex(p)
@@ -385,11 +386,12 @@ on run argv
                 set pictureLeft to left position of oldPic
                 set pictureTop to top of oldPic
                 set pictureWidth to width of oldPic
+                set pictureHeight to height of oldPic
                 set pictureRotation to rotation of oldPic
             end if
             if not my matchesDocument(active presentation, item 2 of argv) then error "The target PowerPoint document changed before paste"
             go to slide view of active window number (slide index of s)
-            return (slide ID of s as string) & tab & ((count of shapes of s) as string) & tab & (pictureLeft as string) & tab & (pictureTop as string) & tab & (pictureWidth as string) & tab & (pictureRotation as string)
+            return (slide ID of s as string) & tab & ((count of shapes of s) as string) & tab & (pictureLeft as string) & tab & (pictureTop as string) & tab & (pictureWidth as string) & tab & (pictureRotation as string) & tab & (pictureHeight as string)
         else if actionName is "ole-transport-close" then
             set p to my findDocument(item 2 of argv)
             close p saving no

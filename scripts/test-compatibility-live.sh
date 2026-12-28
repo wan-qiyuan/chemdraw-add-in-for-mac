@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 CFM_SOURCES=()
-for CFM_SOURCE in NativeLocalization NativeStrings OfficeHost NativeExcelSelection NativePaths NativeCore NativeOLE ChemDrawDiscovery NativePDFVector NativeAutomation NativeBridge NativeSavedChanges NativeClipboard; do
+for CFM_SOURCE in NativeLocalization NativeStrings OfficeHost NativeExcelSelection NativePaths NativeCore NativeOLE PhysicalGeometry WindowsOLEProfiles ChemDrawDiscovery VectorScene NativeEMF NativePDFVector NativeAutomation NativeBridge NativeSavedChanges NativeClipboard; do
     CFM_SOURCES+=("src/$CFM_SOURCE.swift")
 done
 source scripts/signing.sh
@@ -12,7 +12,8 @@ cfm_resolve_application_signing
 CFM_TEST_APP="$PWD/build/ChemDraw Compatibility Acceptance.app"
 CFM_TEST_LOG="$PWD/build/compatibility-live-results.log"
 mkdir -p "$CFM_TEST_APP/Contents/MacOS"
-xcrun swiftc -O $CFM_SOURCES tests/native/CompatibilityLiveTests.swift -o "$CFM_TEST_APP/Contents/MacOS/Compatibility Acceptance" -framework Cocoa
+VFS=($(zsh "scripts/swift-vfs.sh"))
+xcrun swiftc "${VFS[@]}" -O $CFM_SOURCES tests/native/CompatibilityLiveTests.swift -o "$CFM_TEST_APP/Contents/MacOS/Compatibility Acceptance" -framework Cocoa
 cp packaging/Info.plist "$CFM_TEST_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable Compatibility Acceptance' "$CFM_TEST_APP/Contents/Info.plist"
 /usr/bin/codesign --force --sign "$CFM_APP_SIGNING_ID" --timestamp --options runtime --entitlements packaging/entitlements.plist "$CFM_TEST_APP"

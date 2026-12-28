@@ -13,4 +13,4 @@ for CFM_RENDER_ARCH in $CFM_RENDER_ARCHS; do
 done
 /usr/bin/lipo -create $CFM_RENDER_INPUTS -output "$PROJECT_DIR/build/chemdraw-renderer"
 /usr/bin/strip -S -x "$PROJECT_DIR/build/chemdraw-renderer"
-/usr/bin/codesign --force --sign - --options runtime --entitlements "$PROJECT_DIR/packaging/renderer-entitlements.plist" "$PROJECT_DIR/build/chemdraw-renderer"
+/usr/bin/codesign --force --sign "${CFM_CODESIGN_IDENTITY--}" --options runtime --entitlements "$PROJECT_DIR/packaging/renderer-entitlements.plist" "$PROJECT_DIR/build/chemdraw-renderer"

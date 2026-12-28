@@ -110,10 +110,9 @@ class NativeBridge {
         let envelope = try payload(host,document,id,marker:fields[0])
         try require(try decodeSource(envelope).source == source,L("native.133"))
         guard let width = Double(fields[1].replacingOccurrences(of:",",with:".")),
-              let height = Double(fields[2].replacingOccurrences(of:",",with:".")), width > 0, height > 0,
-              let bitmap = NSBitmapImageRep(data:expected), bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 else { throw ChemOfficeError(L("native.134")) }
-        var aspect = Double(bitmap.pixelsHigh)/Double(bitmap.pixelsWide)
-        if let revision = try figureRevision(fields[0]) {
+              let height = Double(fields[2].replacingOccurrences(of:",",with:".")), width > 0, height > 0 else { throw ChemOfficeError(L("native.134")) }
+        var aspect = try previewAspect(expected)
+        if PhysicalGeometry.emf(expected) == nil, let revision = try figureRevision(fields[0]) {
             aspect = try svgAspect(Data(contentsOf:work.appendingPathComponent("figures/\(id)/\(revision).svg")))
         }
         try require(abs((height/width)/aspect-1) <= 0.005,L("native.135"))
@@ -131,6 +130,24 @@ class NativeBridge {
             throw ChemOfficeError(L("native.136",directory.path,error.localizedDescription))
         }
         return target
+    }
+    private func transferDrawing(_ action:String,host:String,document:String,id:String,marker:String,
+                                 source:Data,vector:Data,png:Data,vectorPath:URL,original:Data?) throws -> Data {
+        let pdf = vectorPath.deletingPathExtension().appendingPathExtension("pdf")
+        var arguments = [document,id,marker,String(try svgAspect(vector))]
+        if host != "excel", FileManager.default.fileExists(atPath:pdf.path) {
+            let art = try WindowsPreview(pdf:Data(contentsOf:pdf))
+            let object = try art.object(host:host,source:source,original:original)
+            let previous = try original.flatMap { try CompoundFile($0).intrinsicPt() }
+            arguments[3] = String(Double(art.intrinsicPt.height/art.intrinsicPt.width))
+            try automation.transferOLE(action,arguments:arguments,object:object,vector:vector,host:host,
+                                       artwork:art,oldIntrinsicPt:previous)
+            return host == "powerpoint" && ChemDrawOLE.svgPreview ? png : art.emf
+        }
+        // Excel, empty drawings and SVG-only clipboard carriers have no PDF scene.
+        let object = try ChemDrawOLE.create(source:source,preview:png,original:original)
+        try automation.transferOLE(action,arguments:arguments,object:object,vector:vector,host:host)
+        return png
     }
     func paste(_ host:String, snapshot:URL) throws {
         defer { if let app = session?.chemApplication { automation.useApplication(app) } }
@@ -152,20 +169,22 @@ class NativeBridge {
         if FileManager.default.fileExists(atPath:sourcePath.path) { source = try Data(contentsOf:sourcePath); try validateSource(source) }
         else { source = try decodeSource(readCarrier(Data(contentsOf:capturedPath))).source }
         let id = UUID().uuidString.lowercased(), vectorPath = snapshot.appendingPathComponent("native.svg")
+        let native = automation.supportsNativeOLE(in:host) && automation.supportsNativeOLEWrite && source.starts(with:"VjCD0100".utf8)
         let vector: Data
-        if FileManager.default.fileExists(atPath:capturedPath.path), try hasVectors(xml(Data(contentsOf:capturedPath))) { vector = try Data(contentsOf:capturedPath) }
+        if !FileManager.default.fileExists(atPath:sourcePath.path), FileManager.default.fileExists(atPath:capturedPath.path), try hasVectors(xml(Data(contentsOf:capturedPath))) { vector = try Data(contentsOf:capturedPath) }
         else {
             let path = snapshot.appendingPathComponent(source.starts(with:Data("VjCD0100".utf8)) ? "render.cdx" : "render.cdxml")
             try source.write(to:path); try automation.renderVector(path,vectorPath); vector = try Data(contentsOf:vectorPath)
         }
         try vector.write(to:vectorPath)
-        let expected = try renderPNG(vector), carrier = try createCarrier(source,id:id,vector:vector)
+        var expected = try renderPNG(vector)
+        let carrier = try createCarrier(source,id:id,vector:vector)
         try expected.write(to:snapshot.appendingPathComponent("preview.png"))
         try carrier.svg.write(to:snapshot.appendingPathComponent("figure.svg"))
         let marker = try cacheFigure(carrier.svg)
-        if automation.supportsNativeOLE(in:host) && automation.supportsNativeOLEWrite && source.starts(with:Data("VjCD0100".utf8)) {
-            let object = try ChemDrawOLE.create(source:source,preview:expected)
-            try automation.transferOLE("ole-insert",arguments:[document,id,marker,String(try svgAspect(carrier.svg))],object:object,vector:vector,host:host)
+        if native {
+            expected = try transferDrawing("ole-insert",host:host,document:document,id:id,marker:marker,
+                                           source:source,vector:vector,png:expected,vectorPath:vectorPath,original:nil)
         } else {
             let preview = try officePreview(host,carrier.svg)
             _ = try automation.office("insert",host,[preview.path,marker,id,document,String(try svgAspect(carrier.svg))])
@@ -349,7 +368,7 @@ class NativeBridge {
             try source.write(to:snapshot,options:.atomic)
             try automation.savedSnapshot(snapshot,image)
             try require(try Data(contentsOf:snapshot) == source,L("native.141"))
-            let expected = try Data(contentsOf:image)
+            var expected = try Data(contentsOf:image)
             try require(expected.starts(with:[137,80,78,71,13,10,26,10]),L("native.142"))
             let newTag = try encodeSource(source,id:current.id)
             let nativeOLE = automation.supportsNativeOLE(in:current.host) && automation.supportsNativeOLEWrite && source.starts(with:Data("VjCD0100".utf8))
@@ -367,8 +386,8 @@ class NativeBridge {
             try carrier.svg.write(to:directory.appendingPathComponent("figure-\(UUID().uuidString).svg"))
             let marker = try cacheFigure(carrier.svg)
             if nativeOLE {
-                let object = try ChemDrawOLE.create(source:source,preview:expected,original:original)
-                try automation.transferOLE("ole-update",arguments:[current.document,current.id,marker,String(try svgAspect(carrier.svg))],object:object,vector:vector,host:current.host)
+                expected = try transferDrawing("ole-update",host:current.host,document:current.document,id:current.id,
+                                               marker:marker,source:source,vector:vector,png:expected,vectorPath:image,original:original)
             } else {
                 let preview = try officePreview(current.host,carrier.svg)
                 _ = try automation.office("update",current.host,[current.document,current.id,preview.path,marker,String(try svgAspect(carrier.svg))])
@@ -435,5 +454,12 @@ class NativeBridge {
         _ = try automation.office("demo",host,[officePreview(host,carrier.svg).path,carrier.tag,output.path,id,String(try svgAspect(carrier.svg))])
         _ = try verify(output.path,host,id,source,Data(contentsOf:image))
         record("demo_created",["host":host,"path":output.path,"drawing_id":id])
+    }
+}
+
+extension WindowsPreview {
+    init(pdf:Data) throws {
+        let scene = try pdfToVectorScene(pdf)
+        self.init(emf:try NativeEMF.encode(scene:scene,mode:.dual).data,intrinsicPt:scene.boundsPt.size)
     }
 }

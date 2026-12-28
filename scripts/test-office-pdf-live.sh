@@ -7,7 +7,7 @@ set -euo pipefail
 PROJECT_DIR="${0:A:h:h}"
 zsh "$PROJECT_DIR/scripts/build-pdf-renderer.sh"
 CFM_SOURCES=()
-for CFM_SOURCE in NativeLocalization NativeStrings OfficeHost NativeExcelSelection NativePaths NativeCore NativeOLE ChemDrawDiscovery NativePDFVector NativeAutomation NativeBridge NativeSavedChanges; do
+for CFM_SOURCE in NativeLocalization NativeStrings OfficeHost NativeExcelSelection NativePaths NativeCore NativeOLE PhysicalGeometry WindowsOLEProfiles ChemDrawDiscovery VectorScene NativeEMF NativePDFVector NativeAutomation NativeBridge NativeSavedChanges; do
     CFM_SOURCES+=("$PROJECT_DIR/src/$CFM_SOURCE.swift")
 done
 source "$PROJECT_DIR/scripts/signing.sh"
@@ -15,7 +15,8 @@ cfm_resolve_application_signing
 CFM_TEST_APP="$PROJECT_DIR/build/Office Save Integration.app"
 CFM_TEST_LOG="$PROJECT_DIR/build/office-save-live-results.log"
 mkdir -p "$CFM_TEST_APP/Contents/MacOS"
-xcrun swiftc -O $CFM_SOURCES "$PROJECT_DIR/tests/native/OfficePDFLiveTests.swift" -o "$CFM_TEST_APP/Contents/MacOS/Office Save Integration" -framework Cocoa
+VFS=($(zsh "$PROJECT_DIR/scripts/swift-vfs.sh"))
+xcrun swiftc "${VFS[@]}" -O $CFM_SOURCES "$PROJECT_DIR/tests/native/OfficePDFLiveTests.swift" -o "$CFM_TEST_APP/Contents/MacOS/Office Save Integration" -framework Cocoa
 cp "$PROJECT_DIR/packaging/Info.plist" "$CFM_TEST_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable Office Save Integration' "$CFM_TEST_APP/Contents/Info.plist"
 /usr/bin/codesign --force --sign "$CFM_APP_SIGNING_ID" --timestamp --options runtime --entitlements "$PROJECT_DIR/packaging/entitlements.plist" "$CFM_TEST_APP"

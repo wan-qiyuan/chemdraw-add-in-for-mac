@@ -45,6 +45,24 @@ import Foundation
             }
             try require(!NativeInstaller.isAccessDenied(POSIXError(.ENOSPC)) && !NativeInstaller.isAccessDenied(POSIXError(.ENOENT)),"Ordinary filesystem failures were mislabeled as consent failures")
         }
+        if CommandLine.arguments.contains("--native-only") {
+            try check("Native-only defaults probe previews without manifests, certificates or updates") {
+                try require(!NativeParityConfig.officeJsPanelEnabled && !NativeParityConfig.installTrustRootEnabled
+                            && !NativeParityConfig.autoUpdatesEnabled,"Unexpected opt-in")
+                try fm.removeItem(at:root.appendingPathComponent("office/addin/manifest.xml"))
+                try require(try installer.install(report:false),"Native setup failed")
+                for host in installer.hosts {
+                    let previews = try NativePaths.officePreviews(host,home:installer.home)
+                    try require(fm.isWritableFile(atPath:previews.path),"Missing native preview cache")
+                }
+                for target in installer.destinations() {
+                    try require(!fm.fileExists(atPath:target.deletingLastPathComponent().path),"Created wef directory")
+                }
+                try require(!fm.fileExists(atPath:root.appendingPathComponent("work/tls").path),"Created TLS assets")
+                try require(!installer.needsInstallation(version:"1",installedVersion:"1"),"Native setup depended on manifest")
+            }
+            return
+        }
         let cert = try installer.prepareTLS()
         try check("Certificate setup preserves existing certificate and private-key permissions") {
             let original = try Data(contentsOf:cert); _ = try installer.prepareTLS()

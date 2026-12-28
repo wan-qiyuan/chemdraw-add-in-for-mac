@@ -8,6 +8,45 @@ import Foundation
             guard body() else { fatalError("FAIL \(title)") }
             count += 1; print("PASS \(title)")
         }
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:root) }
+        let stub = root.appendingPathComponent("Microsoft Word.app")
+        let real = root.appendingPathComponent("Extra/Microsoft Word.app")
+        let marker = stub.appendingPathComponent("Contents/Resources/real_app_path.txt")
+        try fm.createDirectory(at:marker.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try (real.path + "\n").write(to:marker,atomically:true,encoding:.utf8)
+        func resolve() throws -> OfficeResolver.Installation? {
+            try OfficeResolver.inspect(.word,candidate:nil,applications:root)
+        }
+        do {
+            _ = try resolve()
+            fatalError("Missing AppPorts volume accepted")
+        } catch {
+            check("Missing AppPorts volume reports the destination and recovery action") {
+                error.localizedDescription.contains(real.path) && error.localizedDescription.contains("Mount")
+            }
+        }
+        let executable = real.appendingPathComponent("Contents/MacOS/Word")
+        try fm.createDirectory(at:executable.deletingLastPathComponent(),withIntermediateDirectories:true)
+        func info(_ bundle:String) throws {
+            let values = ["CFBundleIdentifier":bundle,"CFBundleExecutable":"Word","CFBundleShortVersionString":"16.99"]
+            try PropertyListEncoder().encode(values).write(to:real.appendingPathComponent("Contents/Info.plist"))
+        }
+        try info(OfficeHost.word.bundle)
+        check("Office discovery rejects missing executables") { (try? resolve()) == nil }
+        try Data("fixture".utf8).write(to:executable)
+        try fm.setAttributes([.posixPermissions:0o755],ofItemAtPath:executable.path)
+        try info(OfficeHost.word.bundle + ".appports.stub")
+        check("Office discovery rejects executable stubs") { (try? resolve()) == nil }
+        try info(OfficeHost.word.bundle)
+        let receipt = real.appendingPathComponent("Contents/_MASReceipt/receipt")
+        try fm.createDirectory(at:receipt.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try Data().write(to:receipt)
+        let app = try resolve()
+        check("AppPorts resolution reads real bundle version and receipt") {
+            app?.url.path == real.resolvingSymlinksInPath().path && app?.version == "16.99" && app?.hasMASReceipt == true
+        }
         let complete = SetupRequirements(word:true,powerpoint:true,accessibility:true,applications:true)
         check("First launch opens setup; app upgrades retain completed setup and permissions") {
             ApplicationLaunchPolicy.showsSetup(requested:false,completedVersion:nil,currentVersion:"1.2.0")
@@ -48,7 +87,7 @@ import Foundation
             policy.resume()
             return blocked && policy.shouldStart(complete,processExists:false)
         }
-        let fm = FileManager.default, work = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let work = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:work,withIntermediateDirectories:true)
         defer { try? fm.removeItem(at:work) }
         check("Absent and malformed readiness files remain unready") {

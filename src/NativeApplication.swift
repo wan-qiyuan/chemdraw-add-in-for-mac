@@ -96,13 +96,13 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
         }
         updateLoginState()
         let updateResult = work.appendingPathComponent("update-result.json")
-        if let data = try? Data(contentsOf:updateResult), let report = try? JSONSerialization.jsonObject(with:data) as? [String:String] {
+        if NativeParityConfig.autoUpdatesEnabled, let data = try? Data(contentsOf:updateResult), let report = try? JSONSerialization.jsonObject(with:data) as? [String:String] {
             try? FileManager.default.removeItem(at:updateResult)
             if let error = report["error"] { alert(L("native.069"),error) }
         }
         let completed = UserDefaults.standard.string(forKey:"setupCompletedVersion")
         let configured = UserDefaults.standard.stringArray(forKey:"configuredOfficeHosts") ?? (completed == nil ? [] : ["word","powerpoint"])
-        let newHost = OfficeHost.allCases.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier:$0.bundle) != nil && !configured.contains($0.rawValue) }
+        let newHost = OfficeHost.allCases.contains { !configured.contains($0.rawValue) && (try? OfficeResolver.resolve($0)) != nil }
         if ApplicationLaunchPolicy.showsSetup(requested:setupRequested || newHost,completedVersion:completed,currentVersion:version) {
             showSetup()
             if !AXIsProcessTrusted() { requestAccessibility() }
@@ -254,6 +254,10 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
         }
     }
     @objc func checkUpdates() {
+        guard NativeParityConfig.autoUpdatesEnabled else {
+            alert(L("native.017"),NativeParityConfig.updatesDisabled)
+            return
+        }
         guard !checkingUpdates && !applyingUpdate && !quitting else { return }
         if let stagedUpdate { updateRetryRequiresAction = false; offerUpdateInstallation(stagedUpdate.0,stagedUpdate.1); return }
         checkingUpdates = true; updateButton.isEnabled = false; updateMenuItem.isEnabled = false
@@ -460,7 +464,7 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
         } else { latestActivity = nil }
         let ready = readyForUse
         if setupWindow.isVisible || !ready || force { renderSetup(ready:ready) }
-        if let stagedUpdate, !applyingUpdate && !updateRetryRequiresAction {
+        if NativeParityConfig.autoUpdatesEnabled, let stagedUpdate, !applyingUpdate && !updateRetryRequiresAction {
             let status = (try? Data(contentsOf:work.appendingPathComponent("monitor-state.json"))).flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] } ?? [:]
             if UpdateInstallationPolicy.canInstall(activity:latestActivity,state:status) { offerUpdateInstallation(stagedUpdate.0,stagedUpdate.1); return }
         }
@@ -474,7 +478,8 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
         let bundleIdentifier = Bundle.main.bundleIdentifier ?? ""
         // Protected-container requests can wait for macOS consent. Keep the UI responsive.
         setupQueue.async { [self] in
-            let hosts = OfficeHost.names.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier:NativePaths.officeBundles[$0]!) != nil }
+            let office = SetupOfficeDiscovery()
+            let hosts = office.hosts
             let hasChemDraw = chemDrawInstallation.hasInstallation(force:force)
             let installer = NativeInstaller(root:root,hosts:hosts)
             var failure: String?
@@ -502,11 +507,12 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
                 requirements = SetupRequirements(word:word,powerpoint:powerpoint,excel:excel,accessibility:AXIsProcessTrusted(),applications:hasChemDraw && !hosts.isEmpty)
                 for (host,name,ok) in [("word","Word",word),("powerpoint","PowerPoint",powerpoint),("excel","Excel",excel)] {
                     let text: String
-                    if !hosts.contains(host) { text = L("native.094",name) }
+                    if let issue = office.issues[host] { text = issue }
+                    else if !hosts.contains(host) { text = L("native.094",name) }
                     else if ok { text = L("native.013") }
                     else if officeAccessDenied.contains(host) { text = L("native.096",name) }
                     else { text = L("native.097",installer.hostIssues[host] ?? "") }
-                    setDetail(host,failure ?? text,complete:ok && failure == nil)
+                    setDetail(host,failure ?? text,complete:ok && failure == nil && office.issues[host] == nil)
                     officeAccessButtons[host]?.title = officeAccessDenied.contains(host) ? L("native.098") : L("native.036")
                 }
                 setDetail("accessibility",requirements.accessibility ? L("native.014") : L("native.101",appName),complete:requirements.accessibility)
@@ -529,7 +535,7 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
                     }
                 }
                 renderSetup(ready:ready)
-                if requirements.satisfied { setupAttentionShown = false }
+                if requirements.satisfied && office.issues.isEmpty { setupAttentionShown = false }
                 else if !setupAttentionShown { setupAttentionShown = true; showSetup() }
                 if let repairFailure { alert(L("native.107"),repairFailure) }
             }
@@ -558,7 +564,7 @@ final class ChemOfficeApplication: NSObject, NSApplicationDelegate {
         else { refreshSetup(force:true) }
     }
     @objc func trustConnection() {
-        guard !preview else { return }
+        guard NativeParityConfig.installTrustRootEnabled, !preview else { return }
         do {
             let installer = NativeInstaller(root:root)
             let cert = try installer.prepareTLS()

@@ -7,6 +7,19 @@ enum ApplicationLaunchPolicy {
     }
 }
 
+struct SetupOfficeDiscovery {
+    private(set) var hosts = [String]()
+    private(set) var issues = [String:String]()
+
+    init() {
+        for host in OfficeHost.allCases {
+            do {
+                if try OfficeResolver.resolve(host) != nil { hosts.append(host.rawValue) }
+            } catch { issues[host.rawValue] = error.localizedDescription }
+        }
+    }
+}
+
 struct SetupRequirements: Equatable {
     var word = false
     var powerpoint = false

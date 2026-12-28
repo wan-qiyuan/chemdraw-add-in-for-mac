@@ -14,7 +14,7 @@ source "$PROJECT_DIR/scripts/signing.sh"
 CFM_SIGN_OPTIONS=(--timestamp --options runtime)
 CFM_DMG_SIGN_OPTIONS=(--timestamp)
 if (( CFM_LOCAL_TEST )); then
-    CFM_APP_SIGNING_ID=-
+    CFM_APP_SIGNING_ID="${CFM_CODESIGN_IDENTITY--}"
     CFM_SIGN_OPTIONS=(--timestamp=none)
     CFM_DMG_SIGN_OPTIONS=(--timestamp=none)
     print 'Building a locally signed test app. Distribution builds use Developer ID signing.'

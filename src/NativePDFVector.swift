@@ -217,10 +217,55 @@ private struct PDFVectorFont {
     }
 }
 
+private struct PDFColor {
+    var rgb:[CGFloat] = []
+    var svg:String {
+        rgb.isEmpty ? "black" : "rgb(\(rgb.map { String(min(max($0,0),1)*100)+"%" }.joined(separator:",")))"
+    }
+    func rgba(_ alpha:CGFloat) -> VectorRGBA {
+        let c = rgb.isEmpty ? [0,0,0] : rgb
+        return VectorRGBA(r:c[0],g:c[1],b:c[2],a:alpha)
+    }
+}
+
 private final class PDFVectorWriter {
+    var collectingScene = false
+    var hasAlpha = false
+    // Defer the page-to-scene transform until the ink bounds are known.
+    var drawings = [(CGAffineTransform) throws -> VectorDrawOp]()
+    func record(_ path:CGPath, transform:CGAffineTransform, fill:Bool, stroke:Bool, width:CGFloat, rule:VectorFillRule) {
+        let ink = fill ? state.fillColor.rgba(state.fillAlpha) : nil
+        let pen = stroke ? state.strokeColor.rgba(state.strokeAlpha) : nil
+        if (ink?.a ?? 1) < 1 || (pen?.a ?? 1) < 1 { hasAlpha = true }
+        let clips = state.vectorClips
+        let sx = hypot(transform.a,transform.b), sy = hypot(transform.c,transform.d)
+        func style(_ scale:CGFloat) -> VectorStrokeStyle {
+            VectorStrokeStyle(width:width*scale,lineCap:[.butt,.round,.square][min(max(state.cap,0),2)],
+                              lineJoin:[.miter,.round,.bevel][min(max(state.join,0),2)],miterLimit:state.miter,
+                              dashLengths:state.dashLengths.map { $0*scale },dashPhase:state.dashOffset*scale)
+        }
+        func draw(_ source:CGPath,_ color:VectorRGBA?,_ rule:VectorFillRule,_ stroke:VectorRGBA?,_ style:VectorStrokeStyle?) {
+            drawings.append { page in
+                var matrix = transform.concatenating(page)
+                guard let result = source.copy(using:&matrix) else { throw PDFVectorError(operation:"path transform") }
+                return .path(path:result,fill:color,fillRule:rule,stroke:stroke,strokeStyle:style,clips:try clips.sceneClips(page))
+            }
+        }
+        // Under shear or unequal axis scales a scalar pen cannot represent the transformed stroke.
+        if stroke && (abs(sx-sy) > 1e-9 || abs(transform.a*transform.c+transform.b*transform.d) > 1e-9) {
+            if fill { draw(path,ink,rule,nil,nil) }
+            draw(style(1).outline(path),pen,.nonzero,nil,nil)
+        } else {
+            draw(path,ink,rule,pen,stroke ? style(sx) : nil)
+        }
+    }
     struct State {
         var transform = CGAffineTransform.identity
-        var fill = "black", stroke = "black"
+        var fillColor = PDFColor(), strokeColor = PDFColor()
+        var fill:String { fillColor.svg }
+        var stroke:String { strokeColor.svg }
+        var vectorClips = [VectorClip]()
+        var dashLengths = [CGFloat]()
         var fillAlpha:CGFloat = 1, strokeAlpha:CGFloat = 1, width:CGFloat = 1, miter:CGFloat = 10
         var cap = 0, join = 0, dash = "", dashOffset:CGFloat = 0, clips = [String]()
         var clipBounds:CGRect?
@@ -255,7 +300,9 @@ private final class PDFVectorWriter {
         var value:CGPDFDictionaryRef?
         guard CGPDFObjectGetValue(object,.dictionary,&value), let value else { throw PDFVectorError(operation:"dictionary") }; return value
     }
-    func append(_ drawing:String) {
+    func append(_ drawing:@autoclosure () -> String) {
+        guard !collectingScene else { return }
+        let drawing = drawing()
         guard body.utf8.count + drawing.utf8.count <= 48 * 1024 * 1024 else { error = PDFVectorError(operation:"preview size"); return }
         body += state.clips.reduce(drawing) { "<g clip-path=\"url(#\($1))\">\($0)</g>" }
     }
@@ -274,7 +321,8 @@ private final class PDFVectorWriter {
         let clipped = state.clipBounds.map { bounds.intersection($0) } ?? bounds
         if !clipped.isNull && !clipped.isEmpty { paintedBounds = paintedBounds.union(clipped) }
     }
-    func include(_ path:CGPath,transform:CGAffineTransform,fill:Bool,stroke:Bool,width:CGFloat) {
+    func include(_ path:CGPath,transform:CGAffineTransform,fill:Bool,stroke:Bool,width:CGFloat,rule:VectorFillRule = .nonzero) {
+        if collectingScene { record(path,transform:transform,fill:fill,stroke:stroke,width:width,rule:rule) }
         var transform = transform
         if fill && visible(state.fill,state.fillAlpha), let transformed = path.copy(using:&transform) {
             include(transformed.boundingBoxOfPath)
@@ -287,27 +335,35 @@ private final class PDFVectorWriter {
     }
     func paint(fill:Bool,stroke:Bool,evenOdd:Bool = false) {
         if fill || stroke {
-            include(path,transform:state.transform,fill:fill,stroke:stroke,width:state.width)
+            include(path,transform:state.transform,fill:fill,stroke:stroke,width:state.width,rule:evenOdd ? .evenOdd : .nonzero)
             let cap = ["butt","round","square"][min(max(state.cap,0),2)], join = ["miter","round","bevel"][min(max(state.join,0),2)]
             append("<path d=\"\(pdfPath(path))\" transform=\"\(pdfMatrix(state.transform))\" fill=\"\(fill ? state.fill : "none")\" fill-opacity=\"\(state.fillAlpha)\" fill-rule=\"\(evenOdd ? "evenodd" : "nonzero")\" stroke=\"\(stroke ? state.stroke : "none")\" stroke-opacity=\"\(state.strokeAlpha)\" stroke-width=\"\(state.width)\" stroke-linecap=\"\(cap)\" stroke-linejoin=\"\(join)\" stroke-miterlimit=\"\(state.miter)\" stroke-dasharray=\"\(state.dash.isEmpty ? "none" : state.dash)\" stroke-dashoffset=\"\(state.dashOffset)\"/>")
         }
         if let rule = pendingClip {
-            let id = "pdfclip\(nextClip)"; nextClip += 1
-            var clipPath:CGPath = path, clipRule = rule
-            // AppKit's SVG renderer fills even-odd clip holes as solid regions.
-            // Normalised contours express the same holes with either fill rule.
-            if rule == "evenodd", #available(macOS 13.0,*) {
-                clipPath = path.normalized(using:.evenOdd); clipRule = "nonzero"
+            if !collectingScene {
+                let id = "pdfclip\(nextClip)"; nextClip += 1
+                var clipPath:CGPath = path, clipRule = rule
+                // AppKit's SVG renderer fills even-odd clip holes as solid regions.
+                // Normalised contours express the same holes with either fill rule.
+                if rule == "evenodd", #available(macOS 13.0,*) {
+                    clipPath = path.normalized(using:.evenOdd); clipRule = "nonzero"
+                }
+                definitions += "<clipPath id=\"\(id)\"><path d=\"\(pdfPath(clipPath))\" transform=\"\(pdfMatrix(state.transform))\" clip-rule=\"\(clipRule)\"/></clipPath>"
+                state.clips.append(id)
             }
-            definitions += "<clipPath id=\"\(id)\"><path d=\"\(pdfPath(clipPath))\" transform=\"\(pdfMatrix(state.transform))\" clip-rule=\"\(clipRule)\"/></clipPath>"
-            state.clips.append(id); pendingClip = nil
+            pendingClip = nil
             var transform = state.transform
-            let bounds = path.copy(using:&transform)?.boundingBoxOfPath ?? .null
+            let transformed = path.copy(using:&transform)
+            if collectingScene {
+                guard let transformed else { error = PDFVectorError(operation:"clip transform"); return }
+                state.vectorClips.append(VectorClip(path:transformed,fillRule:rule == "evenodd" ? .evenOdd : .nonzero))
+            }
+            let bounds = transformed?.boundingBoxOfPath ?? .null
             state.clipBounds = state.clipBounds.map { $0.intersection(bounds) } ?? bounds
         }
         path = CGMutablePath()
     }
-    func color(_ values:[CGFloat],space:String? = nil) throws -> String {
+    func color(_ values:[CGFloat],space:String? = nil) throws -> PDFColor {
         let rgb:[CGFloat]
         if let space, !["DeviceGray","DeviceRGB","DeviceCMYK"].contains(space) {
             let object = try resource("ColorSpace",space)
@@ -324,7 +380,7 @@ private final class PDFVectorWriter {
             rgb = Array(color.prefix(3))
         default: throw PDFVectorError(operation:"color space")
         } }
-        return "rgb(\(rgb.map { String(min(max($0,0),1)*100)+"%" }.joined(separator:",")))"
+        return PDFColor(rgb:rgb)
     }
     func colorComponents(_ space:String) throws -> Int {
         switch space { case "DeviceRGB": return 3; case "DeviceGray": return 1; case "DeviceCMYK": return 4; default: break }
@@ -377,13 +433,39 @@ private final class PDFVectorWriter {
             defer { CGPDFScannerRelease(scanner) }
             guard CGPDFScannerScan(scanner), error == nil, stack.count == depth else { throw error ?? PDFVectorError(operation:"form content") }
         } else if pdfName(dictionary,"Subtype") == "Image" {
-            let image = try imageData(imageStream)
+            var image = try imageData(imageStream)
+            if collectingScene {
+                let matrix = state.transform
+                let rect = CGRect(x:0,y:0,width:1,height:1).applying(matrix)
+                if state.fillAlpha < 1 || ![.none,.noneSkipFirst,.noneSkipLast].contains(image.alphaInfo) { hasAlpha = true }
+                if matrix.b != 0 || matrix.c != 0 || matrix.a < 0 || matrix.d < 0 || state.fillAlpha != 1 {
+                    // Bake rotation, reflection and opacity into the PNG for the axis-aligned scene rect.
+                    let scale = max(CGFloat(image.width)/hypot(matrix.a,matrix.b),CGFloat(image.height)/hypot(matrix.c,matrix.d))
+                    let w = ceil(rect.width*scale), h = ceil(rect.height*scale)
+                    guard w > 0, h > 0, w*h <= 32_000_000,
+                          let ctx = CGContext(data:nil,width:Int(w),height:Int(h),bitsPerComponent:8,bytesPerRow:0,
+                                              space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+                    else { throw PDFVectorError(operation:"image transform") }
+                    if matrix.b != 0 || matrix.c != 0 { hasAlpha = true }
+                    ctx.scaleBy(x:w/rect.width,y:h/rect.height)
+                    ctx.translateBy(x:-rect.minX,y:-rect.minY)
+                    ctx.concatenate(matrix)
+                    ctx.setAlpha(state.fillAlpha)
+                    ctx.draw(image,in:CGRect(x:0,y:0,width:1,height:1))
+                    guard let result = ctx.makeImage() else { throw PDFVectorError(operation:"image transform") }
+                    image = result
+                }
+            }
             if state.fillAlpha > 0 { include(CGRect(x:0,y:0,width:1,height:1).applying(state.transform)) }
             let encoded = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(encoded as CFMutableData,"public.png" as CFString,1,nil) else { throw PDFVectorError(operation:"image preview") }
             CGImageDestinationAddImage(destination,image,nil)
             guard CGImageDestinationFinalize(destination) else { throw PDFVectorError(operation:"image preview") }
             let png = encoded as Data
+            if collectingScene {
+                let rect = CGRect(x:0,y:0,width:1,height:1).applying(state.transform), clips = state.vectorClips
+                drawings.append { page in .image(pngData:png,rect:rect.applying(page),clips:try clips.sceneClips(page)) }
+            }
             let transform = CGAffineTransform(a:1,b:0,c:0,d:-1,tx:0,ty:1).concatenating(state.transform)
             append("<image width=\"1\" height=\"1\" transform=\"\(pdfMatrix(transform))\" opacity=\"\(state.fillAlpha)\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"data:image/png;base64,\(png.base64EncodedString())\"/>")
         } else { throw PDFVectorError(operation:"XObject type") }
@@ -464,14 +546,15 @@ private final class PDFVectorWriter {
         case "d":
             state.dashOffset = try numbers(scanner,1)[0]
             var array:CGPDFArrayRef?; guard CGPDFScannerPopArray(scanner,&array), let array else { throw PDFVectorError(operation:op) }
-            state.dash = pdfNumbers(array).map(String.init(describing:)).joined(separator:",")
+            state.dashLengths = pdfNumbers(array)
+            state.dash = state.dashLengths.map(String.init(describing:)).joined(separator:",")
         case "g","G","rg","RG","k","K":
             let value = try color(numbers(scanner,op.lowercased() == "g" ? 1 : op.lowercased() == "rg" ? 3 : 4))
-            if op == op.lowercased() { state.fill = value } else { state.stroke = value }
+            if op == op.lowercased() { state.fillColor = value } else { state.strokeColor = value }
         case "cs": state.fillSpace = try name(scanner)
         case "CS": state.strokeSpace = try name(scanner)
-        case "sc","scn": state.fill = try color(numbers(scanner,colorComponents(state.fillSpace)),space:state.fillSpace)
-        case "SC","SCN": state.stroke = try color(numbers(scanner,colorComponents(state.strokeSpace)),space:state.strokeSpace)
+        case "sc","scn": state.fillColor = try color(numbers(scanner,colorComponents(state.fillSpace)),space:state.fillSpace)
+        case "SC","SCN": state.strokeColor = try color(numbers(scanner,colorComponents(state.strokeSpace)),space:state.strokeSpace)
         case "gs":
             let dictionary = try self.dictionary(resource("ExtGState",name(scanner)))
             guard !pdfHas(dictionary,"BM") || pdfName(dictionary,"BM") == "Normal",
@@ -601,12 +684,14 @@ private final class PDFVectorWriter {
         guard stack.isEmpty else { throw PDFVectorError(operation:"graphics state") }
         let ink = paintedBounds.intersection(pageBounds)
         if cropToContent && (ink.isNull || ink.isEmpty) {
+            drawings.removeAll(); hasAlpha = false
             return PDFVectorPreview(svg:blankDrawingSVG(),bounds:CGRect(x:pageBounds.minX,y:pageBounds.minY,width:100,height:100))
         }
         // Crop only the canvas; keep paths, font outlines, embedded pictures
         // and their relative positions intact. Padding protects antialiasing
         // and fine strokes without carrying the PDF's printable page margins.
         let bounds = cropToContent ? ink.insetBy(dx:-2,dy:-2).intersection(pageBounds) : pageBounds
+        if collectingScene { return PDFVectorPreview(svg:Data(),bounds:bounds) }
         // Office quantizes a small fractional intrinsic SVG canvas to whole
         // pixels. A larger intrinsic canvas preserves its paths at Office sizes;
         // the viewBox keeps the original coordinate system and aspect ratio.
@@ -615,48 +700,67 @@ private final class PDFVectorWriter {
         return PDFVectorPreview(svg:svg,bounds:bounds)
     }
 }
-func pdfVectorPreview(_ data:Data,cropToContent:Bool = true,columns:Int = 1,pageMargins:NSEdgeInsets = .init(),fullPaperPages:Bool = false) throws -> PDFVectorPreview {
+private func singlePagePDF(_ data:Data,columns:Int,pageMargins:NSEdgeInsets,fullPaperPages:Bool) throws -> CGPDFPage {
     guard data.starts(with:Data("%PDF-".utf8)), data.count <= 48 * 1024 * 1024, let provider = CGDataProvider(data:data as CFData), let pdf = CGPDFDocument(provider), (1...1024).contains(pdf.numberOfPages), let page = pdf.page(at:1) else { throw PDFVectorError(operation:"PDF page") }
-    if pdf.numberOfPages > 1 {
-        // Cropped vendor preview pages have lost their paper-grid offsets.
-        // Only the explicit full-paper save-event backend may be tiled.
-        guard fullPaperPages else { throw PDFVectorError(operation:"paginated preview") }
-        // Older ChemDraw exports the source document's whole print grid even
-        // when the captured CDX contains only a small selection. Join every PDF
-        // tile before cropping, so selections on later pages or across a page
-        // boundary survive. Quartz embeds the original vector streams/fonts.
-        let columns = min(max(columns,1),pdf.numberOfPages), rows = (pdf.numberOfPages+columns-1)/columns
-        func drawingBox(_ tile:CGPDFPage) throws -> CGRect {
-            let box = tile.getBoxRect(.mediaBox).intersection(tile.getBoxRect(.cropBox))
-            let first = page.getBoxRect(.mediaBox).intersection(page.getBoxRect(.cropBox))
-            let width = box.width-pageMargins.left-pageMargins.right, height = box.height-pageMargins.top-pageMargins.bottom
-            // Check signed dimensions before CGRect standardizes negative sizes.
-            guard box == first, width > 0, height > 0 else { throw PDFVectorError(operation:"paper page bounds") }
-            return CGRect(x:box.minX+pageMargins.left,y:box.minY+pageMargins.bottom,width:width,height:height)
-        }
-        var width:CGFloat = 0, height:CGFloat = 0
-        for index in 1...pdf.numberOfPages {
-            guard let tile = pdf.page(at:index), tile.rotationAngle == 0 else { throw PDFVectorError(operation:"page bounds") }
-            let box = try drawingBox(tile)
-            guard !box.isNull, box.width > 0, box.height > 0 else { throw PDFVectorError(operation:"page bounds") }
-            width = max(width,box.width); height = max(height,box.height)
-        }
-        var bounds = CGRect(x:0,y:0,width:width*CGFloat(columns),height:height*CGFloat(rows))
-        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width <= 1_000_000, bounds.height <= 1_000_000 else { throw PDFVectorError(operation:"page bounds") }
-        let joined = NSMutableData()
-        guard let consumer = CGDataConsumer(data:joined as CFMutableData), let context = CGContext(consumer:consumer,mediaBox:&bounds,nil) else { throw PDFVectorError(operation:"PDF page") }
-        context.beginPDFPage(nil)
-        for index in 0..<pdf.numberOfPages {
-            let tile = pdf.page(at:index+1)!, box = try drawingBox(tile)
-            context.saveGState()
-            context.translateBy(x:CGFloat(index%columns)*width-box.minX,y:CGFloat(rows-1-index/columns)*height-box.minY)
-            context.clip(to:box); context.drawPDFPage(tile); context.restoreGState()
-        }
-        context.endPDFPage(); context.closePDF()
-        return try pdfVectorPreview(joined as Data,cropToContent:cropToContent)
+    if pdf.numberOfPages == 1 { return page }
+    guard fullPaperPages else { throw PDFVectorError(operation:"paginated preview") }
+    let columns = min(max(columns,1),pdf.numberOfPages), rows = (pdf.numberOfPages+columns-1)/columns
+    func drawingBox(_ tile:CGPDFPage) throws -> CGRect {
+        let box = tile.getBoxRect(.mediaBox).intersection(tile.getBoxRect(.cropBox))
+        let first = page.getBoxRect(.mediaBox).intersection(page.getBoxRect(.cropBox))
+        let width = box.width-pageMargins.left-pageMargins.right, height = box.height-pageMargins.top-pageMargins.bottom
+        guard box == first, width > 0, height > 0 else { throw PDFVectorError(operation:"paper page bounds") }
+        return CGRect(x:box.minX+pageMargins.left,y:box.minY+pageMargins.bottom,width:width,height:height)
     }
+    var width:CGFloat = 0, height:CGFloat = 0
+    for index in 1...pdf.numberOfPages {
+        guard let tile = pdf.page(at:index), tile.rotationAngle == 0 else { throw PDFVectorError(operation:"page bounds") }
+        let box = try drawingBox(tile)
+        guard !box.isNull, box.width > 0, box.height > 0 else { throw PDFVectorError(operation:"page bounds") }
+        width = max(width,box.width); height = max(height,box.height)
+    }
+    var bounds = CGRect(x:0,y:0,width:width*CGFloat(columns),height:height*CGFloat(rows))
+    guard bounds.width.isFinite, bounds.height.isFinite, bounds.width <= 1_000_000, bounds.height <= 1_000_000 else { throw PDFVectorError(operation:"page bounds") }
+    let joined = NSMutableData()
+    guard let consumer = CGDataConsumer(data:joined as CFMutableData), let context = CGContext(consumer:consumer,mediaBox:&bounds,nil) else { throw PDFVectorError(operation:"PDF page") }
+    context.beginPDFPage(nil)
+    for index in 0..<pdf.numberOfPages {
+        let tile = pdf.page(at:index+1)!, box = try drawingBox(tile)
+        context.saveGState()
+        context.translateBy(x:CGFloat(index%columns)*width-box.minX,y:CGFloat(rows-1-index/columns)*height-box.minY)
+        context.clip(to:box); context.drawPDFPage(tile); context.restoreGState()
+    }
+    context.endPDFPage(); context.closePDF()
+    return try singlePagePDF(joined as Data,columns:1,pageMargins:.init(),fullPaperPages:false)
+}
+func pdfVectorPreview(_ data:Data,cropToContent:Bool = true,columns:Int = 1,pageMargins:NSEdgeInsets = .init(),fullPaperPages:Bool = false) throws -> PDFVectorPreview {
+    let page = try singlePagePDF(data,columns:columns,pageMargins:pageMargins,fullPaperPages:fullPaperPages)
     return try PDFVectorWriter().convert(page,cropToContent:cropToContent)
 }
 func pdfVectorSVG(_ data:Data,cropToContent:Bool = true,columns:Int = 1,pageMargins:NSEdgeInsets = .init(),fullPaperPages:Bool = false) throws -> Data {
     try pdfVectorPreview(data,cropToContent:cropToContent,columns:columns,pageMargins:pageMargins,fullPaperPages:fullPaperPages).svg
+}
+
+private extension Array where Element == VectorClip {
+    func sceneClips(_ page:CGAffineTransform) throws -> [VectorClip] {
+        var matrix = page
+        return try map {
+            guard let path = $0.path.copy(using:&matrix) else { throw PDFVectorError(operation:"clip transform") }
+            return VectorClip(path:path,fillRule:$0.fillRule)
+        }
+    }
+}
+
+public func pdfToVectorScene(_ data:Data,cropToContent:Bool = true,columns:Int = 1,pageMargins:NSEdgeInsets = .init(),fullPaperPages:Bool = false) throws -> VectorScene {
+    let page = try singlePagePDF(data,columns:columns,pageMargins:pageMargins,fullPaperPages:fullPaperPages)
+    let writer = PDFVectorWriter()
+    writer.collectingScene = true
+    let bounds = try writer.convert(page,cropToContent:cropToContent).bounds
+    let matrix = CGAffineTransform(a:1,b:0,c:0,d:-1,tx:-bounds.minX,ty:bounds.maxY)
+    return VectorScene(boundsPt:CGRect(origin:.zero,size:bounds.size),ops:try writer.drawings.map { try $0(matrix) },
+                       hasTranslucentOps:writer.hasAlpha)
+}
+
+func pdfToSVG(_ data:Data,cropToContent:Bool = true) throws -> PDFVectorPreview {
+    try pdfVectorPreview(data,cropToContent:cropToContent)
 }

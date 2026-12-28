@@ -81,19 +81,22 @@ struct CompoundFile {
         guard let result = String(data:record.subdata(in:0..<length-2),encoding:.utf16LittleEndian) else { throw ChemOfficeError(L("ole.storage")) }
         return result
     }
-    func rootStreams() throws -> [String:Int] {
+    func rootChildren() throws -> [String:Int] {
         var pending = [try directories[0].integer(76,4)], seen = Set<Int>(), result = [String:Int]()
         while let next = pending.popLast() {
             if next == Self.free { continue }
             try require(next > 0 && next < directories.count && seen.insert(next).inserted,L("ole.storage"))
             let record = directories[next]
-            if record[66] == 2 {
+            if record[66] == 2 || record[66] == 1 {
                 let key = try name(next)
                 try require(result[key] == nil,L("ole.storage")); result[key] = next
             }
             pending += [try record.integer(68,4),try record.integer(72,4)]
         }
         return result
+    }
+    func rootStreams() throws -> [String:Int] {
+        try rootChildren().filter { directories[$0.value][66] == 2 }
     }
     func read(_ index:Int) throws -> Data {
         let record = directories[index]
@@ -121,9 +124,9 @@ struct CompoundFile {
         try require(source.starts(with:Data("VjCD0100".utf8)),L("ole.cdx")); try validateSource(source)
         return (source,programID)
     }
-    func replacing(_ replacements:[Int:Data]) throws -> Data {
+    func replacing(_ replacements:[Int:Data],directory:[Data]? = nil) throws -> Data {
         let unit = 512
-        var records = directories, sectors = [Data](), table = [Int](), mini = Data(), smallTable = [Int]()
+        var records = directory ?? directories, sectors = [Data](), table = [Int](), mini = Data(), smallTable = [Int]()
         func allocate(_ data:Data) -> Int {
             if data.isEmpty { return Self.end }
             let start = sectors.count, count = (data.count+unit-1)/unit
@@ -265,9 +268,9 @@ enum ChemDrawOLE {
         _ = try CompoundFile(objects[0]).chemdrawSource()
         return objects[0]
     }
-    static func powerPointGroupTransport(_ input:URL,source:Data,vector:Data,id:String,pending:String) throws -> Data {
+    static func powerPointGroupTransport(_ input:URL,source:Data,vector:Data,id:String,pending:String,art:WindowsPreview? = nil) throws -> Data {
         _ = try singlePowerPointGroupObject(input)
-        let updated = try replacePowerPointFigure(input,source:source,vector:vector,id:id)
+        let updated = try replacePowerPointFigure(input,source:source,vector:vector,id:id,art:art)
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("pptx")
         try updated.write(to:temporary)
         defer { try? FileManager.default.removeItem(at:temporary) }
@@ -312,51 +315,7 @@ enum ChemDrawOLE {
         result.append(dib); return result
     }
     static func create(source:Data, preview:Data, original:Data? = nil) throws -> Data {
-        try validateSource(source)
-        try require(source.starts(with:Data("VjCD0100".utf8)),L("ole.cdx"))
-        let storage:CompoundFile
-        if let original { storage = try CompoundFile(original); _ = try storage.chemdrawSource() }
-        else {
-            var header = Data(count:512)
-            header.replaceSubrange(0..<8,with:[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1])
-            for (offset,value) in [(24,0x3e),(26,3),(28,0xfffe),(30,9),(32,6)] { header.putLE(value,at:offset,count:2) }
-            for (offset,value) in [(44,1),(48,0),(56,4096),(60,CompoundFile.end),(68,CompoundFile.end)] { header.putLE(value,at:offset) }
-            for i in 0..<109 { header.putLE(i == 0 ? 2 : CompoundFile.free,at:76+i*4) }
-            var directory = Data()
-            let names = ["Root Entry","\u{1}CompObj","CONTENTS","\u{1}Ole","\u{2}OlePres000"]
-            for (i,name) in names.enumerated() {
-                var entry = Data(count:128), text = name.data(using:.utf16LittleEndian)!
-                text.append(contentsOf:[0,0]); entry.replaceSubrange(0..<text.count,with:text)
-                entry.putLE(text.count,at:64,count:2); entry[66] = i == 0 ? 5 : 2; entry[67] = i == 3 ? 0 : 1
-                for j in [68,72,76] { entry.putLE(CompoundFile.free,at:j) }
-                if i == 0 { entry.putLE(2,at:76); entry.replaceSubrange(80..<96,with:classID) }
-                if i == 2 { entry.putLE(1,at:68); entry.putLE(4,at:72) }
-                if i == 1 { entry.putLE(3,at:68) }
-                entry.putLE(CompoundFile.end,at:116); directory.append(entry)
-            }
-            directory.append(Data(count:1024-directory.count))
-            var fat = Data(); for value in [1,CompoundFile.end,0xfffffffd] { fat.appendLE(value) }
-            while fat.count < 512 { fat.appendLE(CompoundFile.free) }
-            storage = try CompoundFile(header+directory+fat)
-        }
-        let streams = try storage.rootStreams()
-        var replacements = [Int:Data]()
-        replacements[streams["CONTENTS"]!] = source
-        if original == nil {
-            var comp = Data([1,0,0xfe,0xff,3,10,0,0,0xff,0xff,0xff,0xff]); comp.append(classID)
-            for text in ["CS ChemDraw Drawing","ChemDraw Interchange Format","ChemDraw.Document.6.0"] {
-                comp.appendLE(text.utf8.count+1); comp.append(Data(text.utf8)); comp.append(0)
-            }
-            comp.appendLE(0x71b239f4); for _ in 0..<3 { comp.appendLE(0) }
-            replacements[streams["\u{1}CompObj"]!] = comp
-            var ole = Data(); for value in [0x02000001,0,0,0,0] { ole.appendLE(value) }
-            replacements[streams["\u{1}Ole"]!] = ole
-        }
-        let rendered = try presentation(preview)
-        for (name,index) in streams where name.hasPrefix("\u{2}OlePres") { replacements[index] = rendered }
-        let result = try storage.replacing(replacements)
-        try require(try CompoundFile(result).chemdrawSource() == source,L("ole.storage"))
-        return result
+        try profile(source:source,original:original,updates:["\u{2}OlePres000":presentation(preview)])
     }
     static func descriptor() -> Data {
         let name = ("CS ChemDraw Drawing\0").data(using:.utf16LittleEndian)!
@@ -365,7 +324,7 @@ enum ChemDrawOLE {
         result.putLE(1,at:20); result.putLE(52,at:44); result.putLE(52+name.count,at:48)
         result.append(name); result.append(contentsOf:[0,0]); return result
     }
-    static func replacePowerPointFigure(_ input:URL, source:Data, vector:Data, id:String, index:Int = 0) throws -> Data {
+    static func replacePowerPointFigure(_ input:URL, source:Data, vector:Data, id:String, index:Int = 0,art:WindowsPreview? = nil) throws -> Data {
         let archive = try OfficeArchive(input)
         var parts = [String:Data]()
         for name in archive.entries.keys { parts[name] = try archive.read(name) }
@@ -391,8 +350,9 @@ enum ChemDrawOLE {
         let base = URL(fileURLWithPath:"/"+directory,isDirectory:true)
         let oldPart = String(URL(fileURLWithPath:attribute(oldRels[0],"Target"),relativeTo:base).standardizedFileURL.path.dropFirst())
         let original = try archive.read(oldPart)
-        let object = try create(source:source,preview:renderPNG(vector),original:original)
-        let carrier = try createCarrier(source,id:id,vector:vector), marker = try figureMarker(id,source:source)
+        let useEMF = art != nil && !svgPreview
+        let object = try art?.object(host:"powerpoint",source:source,original:original) ?? create(source:source,preview:renderPNG(vector),original:original)
+        let marker = try figureMarker(id,source:source)
         guard let properties = try nodes(frame,"./*[local-name()='nvGraphicFramePr']/*[local-name()='cNvPr']").first else { throw ChemOfficeError(L("ole.storage")) }
         func set(_ node:XMLElement,_ name:String,_ value:String) {
             node.removeAttribute(forName:name); node.addAttribute(XMLNode.attribute(withName:name,stringValue:value) as! XMLNode)
@@ -402,33 +362,96 @@ enum ChemDrawOLE {
         let stem = "cfm-"+id+"-"+suffix, relStem = "rIdCFM"+suffix
         let objectRel = relStem+"OLE", pngRel = relStem+"PNG", svgRel = relStem+"SVG"
         let namespace = "http://schemas.openxmlformats.org/package/2006/relationships"
-        for (rid,type,target) in [(objectRel,"oleObject","../embeddings/"+stem+".bin"),(pngRel,"image","../media/"+stem+".png"),(svgRel,"image","../media/"+stem+".svg")] {
+        let media = useEMF ? [(relStem+"EMF","image","../media/"+stem+".emf")] :
+            [(pngRel,"image","../media/"+stem+".png"),(svgRel,"image","../media/"+stem+".svg")]
+        for (rid,type,target) in [(objectRel,"oleObject","../embeddings/"+stem+".bin")] + media {
             try require(try !nodes(rels,"//*[local-name()='Relationship']").contains { attribute($0,"Id") == rid },L("ole.storage"))
             let node = try xml(Data("<Relationship xmlns=\"\(namespace)\" Id=\"\(rid)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/\(type)\" Target=\"\(target)\"/>".utf8)).rootElement()!
             rels.rootElement()!.addChild(node.copy() as! XMLElement)
         }
         let extent = try nodes(frame,"./*[local-name()='xfrm']/*[local-name()='ext']").first
-        if let extent, let width = Int(attribute(extent,"cx")), width > 0 {
-            let height = Int((Double(width)*(try svgAspect(vector))).rounded())
-            set(extent,"cy",String(height))
-            for object in objects { set(object,"imgW",String(width)); set(object,"imgH",String(height)) }
-            for picExtent in try nodes(frame,".//*[local-name()='pic']/*[local-name()='spPr']/*[local-name()='xfrm']/*[local-name()='ext']") { set(picExtent,"cx",String(width)); set(picExtent,"cy",String(height)) }
-        }
+        guard let extent, let cx = Int(attribute(extent,"cx")), let cy = Int(attribute(extent,"cy")), cx > 0, cy > 0 else { throw ChemOfficeError(L("ole.storage")) }
+        let previous = CGSize(width:Double(cx)/12700,height:Double(cy)/12700)
+        let display:CGSize
+        if let art {
+            let old = try CompoundFile(original).intrinsicPt()
+            display = PhysicalGeometry.edit(oldDisplayPt:previous,oldIntrinsicPt:old,newIntrinsicPt:art.intrinsicPt).displayPt
+        } else { display = CGSize(width:previous.width,height:previous.width * (try svgAspect(vector))) }
+        let width = PhysicalGeometry.ptToEMU(display.width), height = PhysicalGeometry.ptToEMU(display.height)
+        set(extent,"cx",String(width))
+        set(extent,"cy",String(height))
+        for object in objects { set(object,"imgW",String(width)); set(object,"imgH",String(height)) }
+        for picExtent in try nodes(frame,".//*[local-name()='pic']/*[local-name()='spPr']/*[local-name()='xfrm']/*[local-name()='ext']") { set(picExtent,"cx",String(width)); set(picExtent,"cy",String(height)) }
         for node in objects { set(node,"r:id",objectRel) }
         let blips = try nodes(frame,".//*[local-name()='pic']/*[local-name()='blipFill']/*[local-name()='blip']")
         try require(!blips.isEmpty,L("ole.storage"))
         for blip in blips {
-            set(blip,"r:embed",pngRel)
+            set(blip,"r:embed",useEMF ? relStem+"EMF" : pngRel)
             for previous in try nodes(blip,".//*[local-name()='ext' and @uri='{96DAC541-7B7A-43D3-8B79-37D633B846F1}']") { previous.detach() }
+            if useEMF { continue }
             let extensions = try nodes(blip,"./*[local-name()='extLst']").first ?? XMLElement(name:"a:extLst")
             if extensions.parent == nil { blip.addChild(extensions) }
             let addition = try xml(Data("<a:ext xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"\(svgRel)\"/></a:ext>".utf8)).rootElement()!
             extensions.addChild(addition.copy() as! XMLElement)
         }
+        // Windows PowerPoint can display the VML Choice instead of the
+        // DrawingML Fallback. Both must point at the same edited artwork.
+        let spids = Set(objects.map { attribute($0,"spid") }.filter { !$0.isEmpty })
+        if !spids.isEmpty {
+            try updateVML(&parts,rels:rels,relPart:relPart,spids:spids,size:display,media:media[0].2)
+        }
         parts[part] = document.xmlData; parts[relPart] = rels.xmlData
         parts["ppt/embeddings/"+stem+".bin"] = object
-        parts["ppt/media/"+stem+".png"] = try renderPNG(vector)
-        parts["ppt/media/"+stem+".svg"] = carrier.svg
+        if useEMF { parts["ppt/media/"+stem+".emf"] = art?.emf }
+        else {
+            parts["ppt/media/"+stem+".png"] = try renderPNG(vector,widthPt:display.width)
+            parts["ppt/media/"+stem+".svg"] = try createCarrier(source,id:id,vector:vector).svg
+        }
+        return try finishEdit(parts,part:part,relPart:relPart,rels:rels,previousIDs:previousIDs,emf:useEMF)
+    }
+    private static func updateVML(_ parts:inout [String:Data],rels:XMLDocument,relPart:String,
+                                  spids:Set<String>,size:CGSize,media:String) throws {
+        for link in try nodes(rels,"//*[local-name()='Relationship']") where
+            attribute(link,"Type").hasSuffix("/vmlDrawing") && attribute(link,"TargetMode") != "External" {
+            let part = packageTarget(relationshipPart:relPart,target:attribute(link,"Target"))
+            let directory = (part as NSString).deletingLastPathComponent
+            let linksPart = directory+"/_rels/"+(part as NSString).lastPathComponent+".rels"
+            guard let bytes = parts[part], let linkBytes = parts[linksPart] else { continue }
+            let drawing = try xml(bytes,preserveWhitespace:true), links = try xml(linkBytes)
+            let shapes = try nodes(drawing,"//*[local-name()='shape']").filter { spids.contains(attribute($0,"id")) }
+            if shapes.isEmpty { continue }
+            for shape in shapes {
+                guard let image = try nodes(shape,"./*[local-name()='imagedata']").first,
+                      let ref = image.attributes?.first(where:{ $0.localName == "relid" || $0.localName == "id" }),
+                      let relation = try nodes(links,"//*[local-name()='Relationship']").first(where:{
+                          attribute($0,"Id") == ref.stringValue && attribute($0,"Type").hasSuffix("/image") && attribute($0,"TargetMode") != "External"
+                      }) else { throw ChemOfficeError(L("ole.storage")) }
+                let style = resizedStyle(shape,size)
+                shape.attribute(forName:"style")?.stringValue = style
+                let shared = try nodes(drawing,"//*[local-name()='imagedata']").filter {
+                    localAttribute($0,"relid") == ref.stringValue || localAttribute($0,"id") == ref.stringValue
+                }
+                let target:XMLElement
+                if shared.count > 1 {
+                    target = relation.copy() as! XMLElement
+                    let rid = "rId"+UUID().uuidString
+                    ref.stringValue = rid
+                    target.attribute(forName:"Id")?.stringValue = rid
+                    links.rootElement()!.addChild(target)
+                } else { target = relation }
+                target.attribute(forName:"Target")?.stringValue = "/"+packageTarget(relationshipPart:relPart,target:media)
+            }
+            parts[part] = drawing.xmlData
+            parts[linksPart] = links.xmlData
+        }
+    }
+
+    private static func mediaTypes(emf:Bool) -> [(String,String)] {
+        [("bin","application/vnd.openxmlformats-officedocument.oleObject")] +
+            (emf ? [("emf","image/x-emf")] : [("png","image/png"),("svg","image/svg+xml")])
+    }
+    private static func finishEdit(_ input:[String:Data],part:String,relPart:String,rels:XMLDocument,previousIDs:Set<String>,emf:Bool) throws -> Data {
+        var parts = input
         // Drop superseded payloads only when no other shape or package part
         // references them. A copied Office shape can share the same embedding.
         let retainedIDs = try packageRelationshipIDs(xml(parts[part]!))
@@ -450,7 +473,7 @@ enum ChemDrawOLE {
         for removed in removedParts { parts.removeValue(forKey:removed) }
         let types = try xml(parts["[Content_Types].xml"]!)
         for override in try nodes(types,"//*[local-name()='Override']") where removedParts.contains(String(attribute(override,"PartName").dropFirst())) { override.detach() }
-        for (ext,type) in [("bin","application/vnd.openxmlformats-officedocument.oleObject"),("png","image/png"),("svg","image/svg+xml")] {
+        for (ext,type) in mediaTypes(emf:emf) {
             if try !nodes(types,"//*[local-name()='Default']").contains(where:{ attribute($0,"Extension") == ext }) {
                 let node = try xml(Data("<Default xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\" Extension=\"\(ext)\" ContentType=\"\(type)\"/>".utf8)).rootElement()!
                 types.rootElement()!.addChild(node.copy() as! XMLElement)
@@ -461,21 +484,27 @@ enum ChemDrawOLE {
     }
     // Mac PowerPoint keeps the ProgID and preview when copying an existing
     // PresentationML OLE frame. Importing just Embedded-Object loses both.
-    static func transport(template:URL, object:Data, vector:Data, id:String, marker:String,preview:Data? = nil) throws -> Data {
-        let (source,programID) = try CompoundFile(object).chemdrawObject()
-        let carrier = try createCarrier(source,id:id,vector:vector)
+    static func transport(template:URL, object:Data, vector:Data, id:String, marker:String,preview:Data? = nil,art:WindowsPreview? = nil,displayPt:CGSize? = nil) throws -> Data {
+        let storage = try CompoundFile(object)
+        let (source,programID) = try storage.chemdrawObject()
+        let cached = try storage.powerPointPreview()
+        if let art { try require(cached?.emf == art.emf,L("ole.storage")) }
+        let art = art ?? cached
+        let useEMF = art != nil && !svgPreview
         let archive = try OfficeArchive(template)
         var parts = [String:Data]()
         for name in archive.entries.keys { parts[name] = try archive.read(name) }
-        let width = 5080000, height = Int(Double(width) * (try svgAspect(vector)))
+        let display = try displayPt ?? art.map { PhysicalGeometry.powerPointPaste($0.intrinsicPt) } ?? CGSize(width:400,height:400 * svgAspect(vector))
+        let width = PhysicalGeometry.ptToEMU(display.width), height = PhysicalGeometry.ptToEMU(display.height)
+        let blip = useEMF ? #"<a:blip r:embed="rIdCFMEMF"/>"# : #"<a:blip r:embed="rIdCFMPNG"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdCFMSVG"/></a:ext></a:extLst></a:blip>"#
         let frame = """
         <p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
         <p:nvGraphicFramePr><p:cNvPr id="2" name="\(marker)"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
         <p:xfrm><a:off x="0" y="0"/><a:ext cx="\(width)" cy="\(height)"/></p:xfrm>
         <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole">
-        <p:oleObj name="CS ChemDraw Drawing" r:id="rIdCFMOLE" imgW="\(width)" imgH="\(height)" progId="\(programID)"><p:embed/>
+        <p:oleObj name="\(programID.hasPrefix("ChemDraw_x64.") ? "CS ChemDraw 64-bit Drawing" : "CS ChemDraw Drawing")" r:id="rIdCFMOLE" imgW="\(width)" imgH="\(height)" progId="\(programID)"><p:embed/>
         <p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
-        <p:blipFill><a:blip r:embed="rIdCFMPNG"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdCFMSVG"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+        <p:blipFill>\(blip)<a:stretch><a:fillRect/></a:stretch></p:blipFill>
         <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="\(width)" cy="\(height)"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
         </p:pic></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>
         """
@@ -486,21 +515,26 @@ enum ChemDrawOLE {
         let rels = try xml(parts["ppt/slides/_rels/slide1.xml.rels"]!)
         let base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
         let relPrefix = rels.rootElement()!.name!.split(separator:":").dropLast().map(String.init).joined(separator:":")
-        for (key,type,target) in [("rIdCFMOLE","oleObject","../embeddings/chemdraw.bin"),("rIdCFMPNG","image","../media/chemdraw.png"),("rIdCFMSVG","image","../media/chemdraw.svg")] {
+        let media = useEMF ? [("rIdCFMEMF","image","../media/chemdraw.emf")] :
+            [("rIdCFMPNG","image","../media/chemdraw.png"),("rIdCFMSVG","image","../media/chemdraw.svg")]
+        for (key,type,target) in [("rIdCFMOLE","oleObject","../embeddings/chemdraw.bin")] + media {
             rels.rootElement()!.addChild(element(relPrefix.isEmpty ? "Relationship" : relPrefix+":Relationship",["Id":key,"Type":base+type,"Target":target]))
         }
         parts["ppt/slides/_rels/slide1.xml.rels"] = rels.xmlData
         let types = try xml(parts["[Content_Types].xml"]!)
         let typePrefix = types.rootElement()!.name!.split(separator:":").dropLast().map(String.init).joined(separator:":")
-        for (ext,type) in [("bin","application/vnd.openxmlformats-officedocument.oleObject"),("png","image/png"),("svg","image/svg+xml")] {
+        for (ext,type) in mediaTypes(emf:useEMF) {
             if try !nodes(types,"//*[local-name()='Default']").contains(where:{ attribute($0,"Extension") == ext }) {
                 types.rootElement()!.addChild(element(typePrefix.isEmpty ? "Default" : typePrefix+":Default",["Extension":ext,"ContentType":type]))
             }
         }
         parts["[Content_Types].xml"] = types.xmlData
         parts["ppt/embeddings/chemdraw.bin"] = object
-        parts["ppt/media/chemdraw.png"] = try preview ?? renderPNG(vector)
-        parts["ppt/media/chemdraw.svg"] = carrier.svg
+        if useEMF { parts["ppt/media/chemdraw.emf"] = art?.emf }
+        else {
+            parts["ppt/media/chemdraw.png"] = try (art == nil ? preview : nil) ?? renderPNG(vector,widthPt:display.width)
+            parts["ppt/media/chemdraw.svg"] = try createCarrier(source,id:id,vector:vector).svg
+        }
         return try zipPackage(parts)
     }
     static func putClipboard(_ object:Data, pdf:Data? = nil, board:NSPasteboard = .general) throws {
@@ -568,31 +602,56 @@ extension ChemDrawOLE {
     // Word imports the bookmarked object range directly, without opening a
     // transport window or changing the user's document path or section setup.
     static func wordTransport(object:Data,vector:Data,marker:String,bookmark:String = "ChemOfficeOLE",preview:Data? = nil,width:Double = 320) throws -> Data {
+        let size = CGSize(width:width,height:width * (try svgAspect(vector)))
+        return try wordPackage(object:object,media:preview ?? renderPNG(vector),marker:marker,bookmark:bookmark,intrinsicPt:size,displayPt:size,isEMF:false)
+    }
+    static func wordTransport(object:Data,emf:Data,intrinsicPt:CGSize,displayPt:CGSize,marker:String,bookmark:String = "ChemOfficeOLE") throws -> Data {
+        guard let frame = PhysicalGeometry.emf(emf), abs(frame.width-intrinsicPt.width) < 0.015,
+              abs(frame.height-intrinsicPt.height) < 0.015,
+              try CompoundFile(object).stream("\u{3}EPRINT") == emf else { throw ChemOfficeError(L("ole.storage")) }
+        return try wordPackage(object:object,media:emf,marker:marker,bookmark:bookmark,intrinsicPt:intrinsicPt,displayPt:displayPt,isEMF:true)
+    }
+    private static func wordPackage(object:Data,media:Data,marker:String,bookmark:String,intrinsicPt:CGSize,displayPt:CGSize,isEMF:Bool) throws -> Data {
         let programID = try CompoundFile(object).chemdrawObject().programID
-        let height = width * (try svgAspect(vector))
+        let width = displayPt.width, height = displayPt.height
+        let ext = isEMF ? "emf" : "png", mime = isEMF ? "image/x-emf" : "image/png"
+        let imageID = isEMF ? "rIdEMF" : "rIdPNG"
         // Independent transport imports must not collide in Word's OLE cache.
         // These are transport identities, not the original live object's ID.
         let identity = UInt32.random(in:1...UInt32(Int32.max))
         let shapeID = "_x0000_i\(identity)", objectID = "_\(identity)"
         let shape = element("v:shape",["id":shapeID,"type":"#_x0000_t75","alt":marker,"style":"width:\(width)pt;height:\(height)pt","o:ole":""])
-        shape.addChild(element("v:imagedata",["r:id":"rIdPNG","o:title":""]))
+        shape.addChild(element("v:imagedata",["r:id":imageID,"o:title":""]))
         let body = """
-        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body><w:p><w:bookmarkStart w:id="1" w:name="\(bookmark)"/><w:r><w:object><v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" filled="f" stroked="f"><v:path o:extrusionok="f" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>\(shape.xmlString)<o:OLEObject Type="Embed" ProgID="\(programID)" ShapeID="\(shapeID)" DrawAspect="Content" ObjectID="\(objectID)" r:id="rIdOLE"/></w:object></w:r><w:bookmarkEnd w:id="1"/></w:p><w:sectPr/></w:body></w:document>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body><w:p><w:bookmarkStart w:id="1" w:name="\(bookmark)"/><w:r><w:object w:dxaOrig="\(PhysicalGeometry.ptToTwips(intrinsicPt.width))" w:dyaOrig="\(PhysicalGeometry.ptToTwips(intrinsicPt.height))"><v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" filled="f" stroked="f"><v:path o:extrusionok="f" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>\(shape.xmlString)<o:OLEObject Type="Embed" ProgID="\(programID)" ShapeID="\(shapeID)" DrawAspect="Content" ObjectID="\(objectID)" r:id="rIdOLE"/></w:object></w:r><w:bookmarkEnd w:id="1"/></w:p><w:sectPr/></w:body></w:document>
         """
         let base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
         let rels = "http://schemas.openxmlformats.org/package/2006/relationships"
         let types = """
-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="\(ext)" ContentType="\(mime)"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>
         """
         return try zipPackage([
             "[Content_Types].xml":Data(types.utf8),
             "_rels/.rels":Data("<Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(base)officeDocument\" Target=\"word/document.xml\"/></Relationships>".utf8),
             "word/document.xml":Data(body.utf8),
-            "word/_rels/document.xml.rels":Data("<Relationships xmlns=\"\(rels)\"><Relationship Id=\"rIdOLE\" Type=\"\(base)oleObject\" Target=\"embeddings/chemdraw.bin\"/><Relationship Id=\"rIdPNG\" Type=\"\(base)image\" Target=\"media/chemdraw.png\"/><Relationship Id=\"rIdSettings\" Type=\"\(base)settings\" Target=\"settings.xml\"/></Relationships>".utf8),
+            "word/_rels/document.xml.rels":Data("<Relationships xmlns=\"\(rels)\"><Relationship Id=\"rIdOLE\" Type=\"\(base)oleObject\" Target=\"embeddings/chemdraw.bin\"/><Relationship Id=\"\(imageID)\" Type=\"\(base)image\" Target=\"media/chemdraw.\(ext)\"/><Relationship Id=\"rIdSettings\" Type=\"\(base)settings\" Target=\"settings.xml\"/></Relationships>".utf8),
             "word/settings.xml":Data("<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>".utf8),
             "word/embeddings/chemdraw.bin":object,
-            "word/media/chemdraw.png":try preview ?? renderPNG(vector)
+            "word/media/chemdraw.\(ext)":media
         ])
+    }
+    private static func wordSize(_ shape:XMLElement) -> CGSize {
+        let style = Dictionary(attribute(shape,"style").split(separator:";").compactMap { value -> (String,String)? in
+            let pair = value.split(separator:":",maxSplits:1).map { $0.trimmingCharacters(in:.whitespaces) }
+            return pair.count == 2 ? (pair[0],pair[1]) : nil
+        },uniquingKeysWith:{ _,new in new })
+        func emu(_ value:String?) -> Double {
+            guard let value else { return 0 }
+            let units:[(String,Double)] = [("pt",12700),("in",914400),("cm",360000),("mm",36000),("px",9525)]
+            for (unit,scale) in units where value.hasSuffix(unit) { return (Double(value.dropLast(unit.count)) ?? 0)*scale }
+            return (Double(value) ?? 0)*12700
+        }
+        return CGSize(width:emu(style["width"])/12700,height:emu(style["height"])/12700)
     }
     static func savedWordFigure(_ archive:OfficeArchive,id:String) throws -> SavedFigure? {
         let part = "word/document.xml", root = try xml(archive.read(part))
@@ -617,21 +676,15 @@ extension ChemDrawOLE {
         }
         let ole = try nodes(object,".//*[local-name()='OLEObject']")[0]
         let (olePart,storage) = try read(localAttribute(ole,"id"),"oleObject")
-        let source = try CompoundFile(storage).chemdrawSource()
+        let compound = try CompoundFile(storage)
+        let source = try compound.chemdrawSource()
         if let revision = try figureRevision(marker) { try require(sha256(source) == revision,L("native.223")) }
         guard let image = try nodes(shape,".//*[local-name()='imagedata']").first else { throw ChemOfficeError(L("native.220")) }
         let (previewPart,preview) = try read(localAttribute(image,"id"),"image")
-        let style = Dictionary(attribute(shape,"style").split(separator:";").compactMap { value -> (String,String)? in
-            let pair = value.split(separator:":",maxSplits:1).map { $0.trimmingCharacters(in:.whitespaces) }
-            return pair.count == 2 ? (pair[0],pair[1]) : nil
-        },uniquingKeysWith:{ _,new in new })
-        func emu(_ value:String?) -> Double {
-            guard let value else { return 0 }
-            let units:[(String,Double)] = [("pt",12700),("in",914400),("cm",360000),("mm",36000),("px",9525)]
-            for (unit,scale) in units where value.hasSuffix(unit) { return (Double(value.dropLast(unit.count)) ?? 0)*scale }
-            return (Double(value) ?? 0)*12700
+        if previewPart.lowercased().hasSuffix(".emf") {
+            try require(try PhysicalGeometry.emf(preview) != nil && compound.stream("\u{3}EPRINT") == preview,L("ole.storage"))
         }
-        let dimensions = [emu(style["width"]),emu(style["height"])]
+        let size = wordSize(shape), dimensions = [Double(size.width)*12700,Double(size.height)*12700]
         return SavedFigure(tag:try encodeSource(source,id:id),source:source,preview:preview,
             evidence:["ole_object":true,"prog_id":attribute(ole,"ProgID"),"source_bytes":source.count,"verified_part":part,"embedded_part":olePart,"preview_part":previewPart,"display_size_emu":dimensions],aspect:nil,dimensions:dimensions)
     }
@@ -712,5 +765,55 @@ extension ChemDrawOLE {
         let dimensions = [Double(attribute(extent,"cx")) ?? 0,Double(attribute(extent,"cy")) ?? 0]
         return SavedFigure(tag:try encodeSource(source,id:id),source:source,preview:preview,
             evidence:["ole_object":true,"prog_id":attribute(object,"progId"),"source_bytes":source.count,"verified_part":part,"embedded_part":olePart,"preview_part":previewPart,"drawing_part":drawingPart,"display_size_emu":dimensions],aspect:nil,dimensions:dimensions)
+    }
+}
+
+extension ChemDrawOLE {
+    private static func resizedStyle(_ shape:XMLElement,_ size:CGSize) -> String {
+        let style = attribute(shape,"style").split(separator:";").filter {
+            !["width","height"].contains($0.prefix(while:{ $0 != ":" }).trimmingCharacters(in:.whitespaces))
+        }
+        return (style.map(String.init)+["width:\(size.width)pt","height:\(size.height)pt"]).joined(separator:";")
+    }
+
+    static func replaceWordFigure(_ input:URL,source:Data,emf:Data,intrinsicPt:CGSize,id:String) throws -> Data {
+        let archive = try OfficeArchive(input)
+        var parts = [String:Data]()
+        for name in archive.entries.keys { parts[name] = try archive.read(name) }
+        let part = "word/document.xml", relPart = "word/_rels/document.xml.rels"
+        let doc = try xml(archive.read(part),preserveWhitespace:true), rels = try xml(archive.read(relPart))
+        guard let ole = try nodes(doc,"//*[local-name()='object']/*[local-name()='OLEObject']").first(where:{ supportsProgramID(attribute($0,"ProgID")) }),
+              let object = ole.parent as? XMLElement,
+              let shape = try nodes(object,"./*[local-name()='shape']").first(where:{ attribute($0,"id") == attribute(ole,"ShapeID") }),
+              let image = try nodes(shape,"./*[local-name()='imagedata']").first else { throw UnsupportedChemDrawOLE() }
+        let previous = try packageRelationshipIDs(object)
+        let links = try nodes(rels,"//*[local-name()='Relationship']").filter {
+            attribute($0,"Id") == localAttribute(ole,"id") && attribute($0,"Type").hasSuffix("/oleObject") && attribute($0,"TargetMode") != "External"
+        }
+        try require(links.count == 1,L("ole.storage"))
+        let original = try archive.read(packageTarget(relationshipPart:relPart,target:attribute(links[0],"Target")))
+        let old = try PhysicalGeometry.wordOriginal(object) ?? CompoundFile(original).intrinsicPt()
+        let size = PhysicalGeometry.edit(oldDisplayPt:wordSize(shape),oldIntrinsicPt:old,newIntrinsicPt:intrinsicPt).displayPt
+        func set(_ node:XMLElement,_ name:String,_ value:String) {
+            node.removeAttribute(forName:name)
+            node.addAttribute(XMLNode.attribute(withName:name,stringValue:value) as! XMLNode)
+        }
+        set(object,"w:dxaOrig",String(PhysicalGeometry.ptToTwips(intrinsicPt.width)))
+        set(object,"w:dyaOrig",String(PhysicalGeometry.ptToTwips(intrinsicPt.height)))
+        set(shape,"alt",try figureMarker(id,source:source))
+        set(shape,"style",resizedStyle(shape,size))
+        let stem = "cfm"+UUID().uuidString.replacingOccurrences(of:"-",with:"")
+        let storage = try createWord(source:source,emf:emf,original:original)
+        for (node,kind,path,bytes) in [(ole,"oleObject","embeddings/"+stem+".bin",storage),(image,"image","media/"+stem+".emf",emf)] {
+            let rid = "rId"+stem+kind
+            set(node,"r:id",rid)
+            let link = links[0].copy() as! XMLElement
+            set(link,"Id",rid); set(link,"Target",path)
+            set(link,"Type","http://schemas.openxmlformats.org/officeDocument/2006/relationships/"+kind)
+            rels.rootElement()!.addChild(link)
+            parts["word/"+path] = bytes
+        }
+        parts[part] = doc.xmlData
+        return try finishEdit(parts,part:part,relPart:relPart,rels:rels,previousIDs:previous,emf:true)
     }
 }
