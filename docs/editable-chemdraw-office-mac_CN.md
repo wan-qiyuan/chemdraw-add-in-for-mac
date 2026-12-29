@@ -10,7 +10,7 @@ ChemDraw Add-in for Mac 支持将化学结构粘贴到 Mac 版 Word、PowerPoint
 
 需要 macOS 12 或更高版本，以及已安装并激活的 ChemDraw 和 Office for Mac。程序按本机已安装的 Office 应用配置加载项。
 
-从 [GitHub Releases](https://github.com/BoeingART/chemdraw-add-in-for-mac/releases/latest) 下载通用 DMG，将应用拖到“应用程序”文件夹后打开。在“设置加载项”中，按系统提示确认 Office 文件访问、辅助功能和自动化权限。程序会检查目录写入与读回，并自动启动助手。完整步骤见[安装指南](installation.md)。
+从 [GitHub Releases](https://github.com/BoeingART/chemdraw-add-in-for-mac/releases/latest) 下载通用 DMG，将应用拖到“应用程序”文件夹后打开。在“设置加载项”中，按系统提示确认 Office 文件访问、辅助功能和自动化权限。程序会检查目录写入与读回，并自动启动助手。完整步骤见[安装指南](installation_CN.md)。
 
 ## 从复制到双击编辑
 

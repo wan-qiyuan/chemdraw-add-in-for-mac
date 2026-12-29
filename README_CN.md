@@ -6,7 +6,7 @@
 
 # ChemDraw Add-in for Mac (Windows-Parity Fork)
 
-[下载最新版](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/releases/latest) · [安装指南](docs/installation.md) · [更新记录](CHANGELOG.md) · [快速入门与常见问题](docs/editable-chemdraw-office-mac_CN.md) · [上游仓库](https://github.com/BoeingART/chemdraw-add-in-for-mac)
+[下载最新版](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/releases/latest) · [安装指南](docs/installation_CN.md) · [更新记录](CHANGELOG.md) · [快速入门与常见问题](docs/editable-chemdraw-office-mac_CN.md) · [上游仓库](https://github.com/BoeingART/chemdraw-add-in-for-mac)
 
 </div>
 
@@ -126,7 +126,7 @@ Word 和 PowerPoint 已有粘贴、打开与保存的实机验证记录。Excel 
 
 ## 构建与验证
 
-从源码构建需要 Apple 命令行工具及 Swift 5.7 或更高版本。运行 `zsh scripts/build.sh` 可为当前架构构建；运行 `zsh scripts/build.sh --universal` 可同时为 Apple Silicon 和 Intel 构建。安装包制作与签名配置见[安装指南](docs/installation.md)。
+从源码构建需要 Apple 命令行工具及 Swift 5.7 或更高版本。运行 `zsh scripts/build.sh` 可为当前架构构建；运行 `zsh scripts/build.sh --universal` 可同时为 Apple Silicon 和 Intel 构建。安装包制作与签名配置见[安装指南](docs/installation_CN.md)。
 
 构建后可使用 PowerPoint OLE 命令行工具。
 
