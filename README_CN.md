@@ -4,15 +4,39 @@
 
 ![ChemDraw Add-in for Mac，绘制、粘贴、继续编辑。](assets/banner.svg)
 
-# ChemDraw Add-in for Mac
+# ChemDraw Add-in for Mac (Windows-Parity Fork)
 
-[下载最新版](https://github.com/BoeingART/chemdraw-add-in-for-mac/releases/latest) · [安装指南](docs/installation.md) · [更新记录](CHANGELOG.md) · [快速入门与常见问题](docs/editable-chemdraw-office-mac_CN.md)
+[下载最新版](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/releases/latest) · [安装指南](docs/installation.md) · [更新记录](CHANGELOG.md) · [快速入门与常见问题](docs/editable-chemdraw-office-mac_CN.md) · [上游仓库](https://github.com/BoeingART/chemdraw-add-in-for-mac)
 
 </div>
 
-**在 Mac 版 Microsoft Word、PowerPoint 和 Excel 中粘贴、打开并继续编辑 ChemDraw 化学结构。**
+**在 Mac 版 Microsoft Word、PowerPoint 和 Excel 中以 Windows 同等真矢量画质粘贴、打开并继续编辑 ChemDraw 化学结构。**
 
-在 ChemDraw 中复制化学结构，即可将可编辑的绘图粘贴到 Office，双击后继续编辑。也可以在 Mac ChemDraw 中打开已有的 Windows ChemDraw OLE 对象，保存后将修改同步回原 Office 文档，并保持编辑窗口打开。每个绘图都保留可编辑的源数据和预览图。
+本仓库基于开源项目 [BoeingART/chemdraw-add-in-for-mac](https://github.com/BoeingART/chemdraw-add-in-for-mac) `v2.1.1`（Apache License 2.0）深度增强，面向科研写作与跨平台协作场景，补齐了与 Windows 原生 ChemDraw OLE 的核心体验差距。
+
+## Windows 对等增强版（基于 2.1.1）
+
+- **纯 Swift 双轨矢量 EMF / EMF+ 引擎**：彻底替换原版 Word 1024 px（~177 PPI）低清位图预览，直接从 ChemDraw 矢量 PDF 提取路径与转曲字形，编码经典 GDI EMF + 浮点 ARGB EMF+ 双轨矢量图。Mac Word / PowerPoint 与 Windows PowerPoint 导出 PDF 均为纯矢量路径（`0` 位图），无限放大依然锐利。
+- **Mac Office 阴影与绕向彻底修复**：针对 Mac Office 忽略 EMF+、将非矩形 `EMR_SELECTCLIPPATH` 退化为矩形框并忽略奇偶填充规则的底层限制，在编码前自动闭合 PDF 隐式子路径并执行几何求交预裁切与非零绕向归一化（输出 `0` 条裁剪指令）。圆角框内部纯白无灰色遮挡、仅保留清晰外侧阴影，反应箭头全实心，底部字符保留 2 pt 安全留白不被裁切。
+- **100% 物理键长与二次编辑倍率守恒**：粘贴时按 ChemDraw 真实 ACS-1996 物理尺寸插入（Word 超出 A4 可排版宽度 `415.3 pt` 时自动等比适配）；二次编辑按原显示比例等比更新，扩图增环不压缩化学键长；过滤 ChemDraw 缩放与窗口视图元数据，避免误报编辑冲突与重复保存尺寸漂移。
+- **Windows 64 位 / 32 位深度 OLE 互操作**：新建对象默认写入 64 位 Windows ChemDraw 身份 `ChemDraw_x64.Document.6.0`，编辑历史 32 位对象完整保留原 `ChemDraw.Document.6.0` 及未知流；PowerPoint `\x02OlePres000` 采用标准 `WMFC`（WMF 封装 EMF）格式，经 Parallels Windows 11 真机验证，Word 与 PowerPoint 全场景均可双击唤醒 64 位 ChemDraw Professional。
+- **ChemDraw 25 无窗 SDK 热渲染**：修复上游仅匹配 `26.` 版本前缀的限制，原生支持 ChemDraw 25 无弹窗矢量导出（单图 `0.02–0.05 s`）。
+- **外置盘 Office（AppPorts）与纯原生安全模式**：自动穿透 `/Applications` 启动桩定位外置卷上的真实 Office 应用包；默认关闭 Office.js 侧边栏、`localhost` 端口监听、`trustRoot` 根证书注入与自动联网更新（均可通过环境变量按需开启）。
+- **零外部依赖编译**：内置免 `sudo` 的 Swift CLT `SwiftBridging` VFS overlay 与原生 AppKit 图标渲染（不再依赖 Inkscape），支持通用架构（`arm64 + x86_64`）打包与 `CFM_CODESIGN_IDENTITY` 固定本地签名。
+
+### 已验证的系统与软件环境
+
+本增强版已在以下真实环境完成端到端构建、自动化回归（370+ 项全通过）、真机矢量 PDF 导出视觉巡检及跨平台 OLE 双向激活验证：
+
+| 项目 | 实测版本 / 说明 |
+|---|---|
+| **操作系统与芯片** | macOS `27.3.1` (`Build 26C91`)，Apple M4 (`arm64`) |
+| **编译工具链** | Apple Swift `6.0.2` (`swiftlang-6.0.2.1.2`，Command Line Tools) |
+| **ChemDraw for Mac** | `25.0.2.7`（已验证无窗私有 SDK 矢量渲染） |
+| **Microsoft Word for Mac** | `16.103.2` (`16.103.25112216`，支持 AppPorts 外置盘部署) |
+| **Microsoft PowerPoint for Mac** | `16.109.2` (`16.109.26052523`，支持 AppPorts 外置盘部署) |
+| **Microsoft Excel for Mac** | `16.103.2` (`16.103.25112216`，支持 AppPorts 外置盘部署) |
+| **Windows 跨平台互操作环境** | Parallels Desktop `27.0.3` (`58680`) · Windows 11 (`ARM64`) · Microsoft Word / PowerPoint for Windows · 64 位 ChemDraw Professional `25.0.2.14`（`ChemDraw_x64.Document.6.0`） |
 
 ## 2.1.1 版本
 
@@ -56,7 +80,7 @@ Word 和 PowerPoint 已有粘贴、打开与保存的实机验证记录。Excel 
 
 需要 **macOS 12 或更高版本**，以及已单独安装并激活的 **ChemDraw** 和 **Office for Mac**。支持 Word、PowerPoint 和 Excel。
 
-1. 从 [最新发布页](https://github.com/BoeingART/chemdraw-add-in-for-mac/releases/latest)下载通用 DMG，打开后将应用拖到旁边的 **Applications** 文件夹。安装包适用于 Apple 芯片和 Intel Mac。从旧版迁移时，先完成当前结构编辑并退出插件，再替换应用。
+1. 从 [最新发布页](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/releases/latest)下载通用 DMG，打开后将应用拖到旁边的 **Applications** 文件夹。安装包适用于 Apple 芯片和 Intel Mac。从旧版迁移时，先完成当前结构编辑并退出插件，再替换应用。
 2. 首次打开应用，“**设置加载项**”会分别检查 Word、PowerPoint、Excel 文件访问、辅助功能及助手就绪状态，只配置已安装的 Office 应用。
 3. 按系统提示确认授权。程序会自动注册加载项、验证目录写入与读回并启动助手，检查通过后点击“**完成**”。
 4. 后续在菜单栏选择“**检查更新**”，确认后会自动下载、替换应用并重新打开，保留已有授权、连接证书和草稿。正在编辑的结构会等待编辑结束后再更新。如果旧版在安装更新时提示架构错误，请手动安装 2.0.2 DMG。
@@ -90,7 +114,7 @@ Word 和 PowerPoint 已有粘贴、打开与保存的实机验证记录。Excel 
 
 ### 遇到问题在哪里反馈
 
-面板和设置窗口会显示具体失败步骤及下一步操作。可在 [GitHub Issues](https://github.com/BoeingART/chemdraw-add-in-for-mac/issues/new)反馈，附上 macOS、ChemDraw、Office 和加载项版本，写清复现步骤及错误文字。
+面板和设置窗口会显示具体失败步骤及下一步操作。可在 [GitHub Issues](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/issues/new) 反馈，附上 macOS、ChemDraw、Office 和加载项版本，写清复现步骤及错误文字。
 
 ## 本地数据与恢复
 
@@ -112,8 +136,13 @@ build/chemoffice ole-export input.pptx edited.cdx new-copy.pptx
 build/chemoffice ole-new source.cdx new-presentation.pptx
 ```
 
-以上命令依次用于提取首个 ChemDraw 对象、导出修改后的演示文稿副本，以及创建含原生 OLE 对象的演示文稿。输出请使用新文件名。运行 `zsh scripts/test-ole.sh` 可检查 Word、PowerPoint 和 Excel 的 OLE 传输格式，并编译 PowerPoint 适配脚本。
+以上命令依次用于提取首个 ChemDraw 对象、导出修改后的演示文稿副本，以及创建含原生 OLE 对象的演示文稿。Word 同样提供 `word-ole-new` / `word-ole-export` 子命令。输出请使用新文件名。运行 `zsh scripts/test-ole.sh`、`zsh scripts/test-renderer.sh` 与 `zsh scripts/test-native.sh` 可执行完整的 OLE、无窗 SDK 渲染与原生回归测试；运行 `zsh scripts/package.sh --local-test` 可生成通用 DMG 与 ZIP 安装包。
 
 已完成的检查记录见[安装就绪检查](docs/installation-readiness-results.md)和[未保存 Office 文档检查](docs/unsaved-office-results.md)。练习文档见[示例](examples/README.md)。
+
+## 致谢
+
+- 衷心感谢上游开源项目 [BoeingART/chemdraw-add-in-for-mac](https://github.com/BoeingART/chemdraw-add-in-for-mac) 及其贡献者奠定了 Mac Office 原生 ChemDraw OLE 捕获、双击编辑与原位写回的优秀基础架构。
+- 特别感谢 **Gemini Neon** 与 **GPT 6.3 Astra** 在方案审计、纯 Swift 双轨 EMF/EMF+ 矢量引擎实现、Mac Office 裁剪阴影根因定位与跨平台（macOS / Windows 11）全链路实机验证中的深度协作与辛勤付出。
 
 版权所有 © 2026 ChemDraw Add-in for Mac 贡献者。根据 [Apache License 2.0](LICENSE) 发布。

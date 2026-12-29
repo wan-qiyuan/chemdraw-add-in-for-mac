@@ -4,15 +4,39 @@ English | [简体中文](README_CN.md)
 
 ![ChemDraw Add-in for Mac — Draw, paste, and edit again.](assets/banner.svg)
 
-# ChemDraw Add-in for Mac
+# ChemDraw Add-in for Mac (Windows-Parity Fork)
 
-[Download latest release](https://github.com/BoeingART/chemdraw-add-in-for-mac/releases/latest) · [Installation guide](docs/installation.md) · [Changelog](CHANGELOG.md) · [Quick start and FAQ](docs/editable-chemdraw-office-mac.md)
+[Download latest release](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/releases/latest) · [Installation guide](docs/installation.md) · [Changelog](CHANGELOG.md) · [Quick start and FAQ](docs/editable-chemdraw-office-mac.md) · [Upstream repository](https://github.com/BoeingART/chemdraw-add-in-for-mac)
 
 </div>
 
-**Editable ChemDraw structures in Microsoft Word, PowerPoint and Excel for Mac.**
+**Windows-parity true-vector editable ChemDraw structures in Microsoft Word, PowerPoint and Excel for Mac.**
 
-Copy a chemical structure in ChemDraw, paste an editable drawing into Office, and double-click it to keep editing. Open existing Windows ChemDraw OLE objects in Mac ChemDraw and save changes back to the original Office document while keeping the editor open. Each drawing retains its editable source and preview.
+This fork builds on [BoeingART/chemdraw-add-in-for-mac](https://github.com/BoeingART/chemdraw-add-in-for-mac) `v2.1.1` (Apache License 2.0) to close the remaining fidelity and cross-platform interoperability gaps with native 64-bit ChemDraw OLE on Windows.
+
+## Windows-Parity Edition (based on 2.1.1)
+
+- **Pure-Swift Dual EMF / EMF+ vector engine:** replaces upstream's 1024 px (~177 PPI) Word PNG previews with a native vector encoder emitting both classic GDI EMF and floating-point ARGB EMF+ from ChemDraw's vector PDF output (with outlined glyphs for zero font-substitution risk). Exported PDFs from Mac Word, Mac PowerPoint and Windows PowerPoint are pure vector paths (`0` raster images).
+- **Mac Office rounded-box shadows & winding fix:** Mac Office ignores EMF+, collapses non-rectangular `EMR_SELECTCLIPPATH` records to their bounding rectangles, and ignores `ALTERNATE` fill mode. Paths are now explicitly closed, geometrically intersected against all clip holes, and winding-normalized prior to encoding (`0` clip records emitted), eliminating solid-grey box occlusion while preserving crisp exterior drop shadows, solid arrowheads and 2 pt safe margins.
+- **100% physical bond geometry & scale preservation:** new pastes use true ACS-1996 physical dimensions in points (auto-fitting Word drawings wider than the `415.3 pt` A4 printable column); subsequent edits preserve the existing display-to-intrinsic ratio so adding substituents never compresses bond lengths. CDX view/zoom metadata is ignored during conflict detection to prevent false edit-conflict warnings and 0.01 mm save drift.
+- **Windows 64-bit & 32-bit OLE interoperability:** fresh objects default to 64-bit `ChemDraw_x64.Document.6.0` (`CompObj`), while edits to legacy 32-bit documents retain `ChemDraw.Document.6.0` and all unknown streams. PowerPoint `\x02OlePres000` streams use standard `WMFC` (WMF-wrapped EMF) encoding, verified across 5 live Windows 11 Word/PowerPoint OLE activation scenarios launching 64-bit ChemDraw Professional.
+- **ChemDraw 25 windowless SDK rendering:** extends isolated SDK detection beyond `26.` to support ChemDraw 25 without flashing windows (`0.02–0.05 s` per structure).
+- **External-volume Office (AppPorts) & Native-Only security profile:** resolves real Microsoft Office bundles behind `/Applications` launch stubs on external volumes; disables the Office.js taskpane, `localhost` listener, `trustRoot` root certificate installation and background auto-updater by default (opt-in via environment variables).
+- **Zero-dependency universal builds:** adds a sudo-free Swift CLT `SwiftBridging` VFS overlay and native AppKit icon generation (no Inkscape required), with `CFM_CODESIGN_IDENTITY` support for stable local signing.
+
+### Verified Environment
+
+This edition has been built and verified end-to-end (370+ automated checks, live Mac Word/PowerPoint vector PDF visual inspection, and live Windows 11 GDI+ / OLE activation) on the following environment:
+
+| Component | Verified Version / Notes |
+|---|---|
+| **OS & Hardware** | macOS `27.3.1` (`Build 26C91`), Apple M4 (`arm64`) |
+| **Toolchain** | Apple Swift `6.0.2` (`swiftlang-6.0.2.1.2`, Command Line Tools) |
+| **ChemDraw for Mac** | `25.0.2.7` (windowless private SDK vector rendering verified) |
+| **Microsoft Word for Mac** | `16.103.2` (`16.103.25112216`, external-volume AppPorts verified) |
+| **Microsoft PowerPoint for Mac** | `16.109.2` (`16.109.26052523`, external-volume AppPorts verified) |
+| **Microsoft Excel for Mac** | `16.103.2` (`16.103.25112216`, external-volume AppPorts verified) |
+| **Windows Cross-Platform VM** | Parallels Desktop `27.0.3` (`58680`) · Windows 11 (`ARM64`) · Microsoft Word / PowerPoint for Windows · 64-bit ChemDraw Professional `25.0.2.14` (`ChemDraw_x64.Document.6.0`) |
 
 ## Version 2.1.1
 
@@ -56,7 +80,7 @@ Word and PowerPoint have application-level paste, open and save validation recor
 
 Requires **macOS 12 or later**, **ChemDraw** and **Office for Mac**, installed and activated separately. Word, PowerPoint and Excel are supported.
 
-1. Download the universal DMG from the [latest release](https://github.com/BoeingART/chemdraw-add-in-for-mac/releases/latest), open it, and drag the app into **Applications**. It supports Apple Silicon and Intel Macs. When replacing an older version, finish the current structure edit and quit the add-in first.
+1. Download the universal DMG from the [latest release](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/releases/latest), open it, and drag the app into **Applications**. It supports Apple Silicon and Intel Macs. When replacing an older version, finish the current structure edit and quit the add-in first.
 2. Open the installed app. First-run **Add-in Setup** checks file access for Word, PowerPoint and Excel, Accessibility, and paste-helper readiness. Only installed Office hosts are required.
 3. Allow the requested access. Setup registers the add-ins, verifies writing and read-back, and starts the helper automatically. Click **Done** when ready.
 4. For later updates, choose **Check for Updates** from the menu bar. After confirmation, the app downloads its update, replaces itself and reopens automatically. Existing permissions, certificates and drafts are retained. An active structure edit finishes before the update continues. If an older version reports an architecture error during installation, install the 2.0.2 DMG manually.
@@ -90,7 +114,7 @@ Version 2.0.1 opens existing Windows ChemDraw OLE objects in Mac ChemDraw and sa
 
 ### Where can I get help?
 
-The panel and setup window show the failed step and the next action. [Report an issue](https://github.com/BoeingART/chemdraw-add-in-for-mac/issues/new) with your macOS, ChemDraw, Office and add-in versions, the steps to reproduce the problem and the error text.
+The panel and setup window show the failed step and the next action. [Report an issue](https://github.com/wan-qiyuan/chemdraw-add-in-for-mac/issues/new) with your macOS, ChemDraw, Office and add-in versions, the steps to reproduce the problem and the error text.
 
 ## Local data and recovery
 
@@ -112,8 +136,13 @@ build/chemoffice ole-export input.pptx edited.cdx new-copy.pptx
 build/chemoffice ole-new source.cdx new-presentation.pptx
 ```
 
-These extract the first ChemDraw object, export an edited presentation copy, or create a new OLE presentation. Choose new output filenames. Run `zsh scripts/test-ole.sh` for OLE transport checks across Word, PowerPoint and Excel and PowerPoint adapter compilation.
+These extract the first ChemDraw object, export an edited presentation copy, or create a new OLE presentation. Word also provides `word-ole-new` and `word-ole-export`. Choose new output filenames. Run `zsh scripts/test-ole.sh`, `zsh scripts/test-renderer.sh`, and `zsh scripts/test-native.sh` for full OLE, windowless SDK and native regression checks, or `zsh scripts/package.sh --local-test` to build universal DMG and ZIP packages.
 
 Completed checks are recorded in [installation readiness](docs/installation-readiness-results.md) and [unsaved Office document checks](docs/unsaved-office-results.md). Practice documents are in [examples](examples/README.md).
+
+## Acknowledgments
+
+- Built upon the open-source foundation of [BoeingART/chemdraw-add-in-for-mac](https://github.com/BoeingART/chemdraw-add-in-for-mac) and its contributors, whose native macOS OLE workflow made this work possible.
+- Special thanks to **Gemini Neon** and **GPT 6.3 Astra** for their collaborative architecture planning, pure-Swift Dual EMF/EMF+ vector engine engineering, Mac Office clip/shadow forensic debugging, and end-to-end macOS + Windows 11 verification.
 
 Copyright 2026 ChemDraw Add-in for Mac contributors. Released under the [Apache License, Version 2.0](LICENSE).

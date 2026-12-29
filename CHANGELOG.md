@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.1-windows-parity — 2026-12-29
+
+- **Pure-Swift Dual EMF / EMF+ vector previews:** replace Word's 1024 px PNG raster preview with a true vector Dual EMF + ARGB EMF+ encoder (`VectorScene.swift`, `NativeEMF.swift`), producing pure-vector PDF exports (`0` image XObjects) in both Mac Office and Windows Office.
+- **Mac Office clip-hole & shadow fix:** explicitly close implicit PDF subpaths, geometrically resolve clip holes via `CGPath.intersection`, and winding-normalize filled contours (`0` `EMR_SELECTCLIPPATH` / `EmfPlusSetClipPath` records, clean `PathFlags = 0`), preventing solid-grey rounded-box occlusion while preserving exterior drop shadows, solid arrowheads, and 2 pt safe margins on descenders.
+- **Physical ACS-1996 geometry & zoom-safe edits:** paste at true physical dimensions (auto-fitting Word drawings exceeding `415.3 pt`), preserve display scale on subsequent edits without 0.01 mm save drift, preserve aspect-ratio lock and rotation in Word/PowerPoint adapters, and ignore CDX view/zoom metadata in edit-conflict checks.
+- **Windows 64-bit / 32-bit OLE profiles & WMFC PowerPoint streams:** default fresh objects to `ChemDraw_x64.Document.6.0` while preserving legacy `ChemDraw.Document.6.0` and unknown streams on edit; wrap PowerPoint `\x02OlePres000` EMF payloads in `WMFC` format to resolve Windows `ole32.dll` `E_HANDLE` activation errors.
+- **ChemDraw 25 windowless SDK & AppPorts support:** enable windowless PDF SDK rendering for ChemDraw `25.` alongside `26.`, resolve real Microsoft Office bundles behind external-volume AppPorts launch stubs (`OfficeResolver.swift`), and default to a Native-Only security profile (disabling Office.js taskpane, localhost listener, `trustRoot` cert install, and auto-updater unless explicitly enabled).
+- **Zero-dependency universal build & validation:** add sudo-free CLT `SwiftBridging` VFS overlay (`scripts/swift-vfs.sh`), native AppKit icon generation (no Inkscape required), `tools/emf-spike.swift`, `scripts/validate_artifacts.py`, and regression tests (`tests/native/EMFChecks.swift`).
+
 ## 2.1.1 — 2026-12-28
 
 - **Word** now opens structures embedded by 64-bit ChemDraw for Windows. Double-click a structure to edit it, then save in ChemDraw to update the original Word document.
