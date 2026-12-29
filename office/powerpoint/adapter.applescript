@@ -462,6 +462,7 @@ on run argv
                 set oldShape to shape (item 2 of item 1 of oldMatches) of slide (item 1 of item 1 of oldMatches) of p
                 set oldOrder to z order position of oldShape
                 set wasGroup to shape type of oldShape is shape type group
+                if not wasGroup then set lock aspect ratio of shape (item 6 of argv) of slide (item 1 of item 1 of newMatches) of p to lock aspect ratio of oldShape
                 delete oldShape
             end if
             set s to slide (item 1 of item 1 of newMatches) of p
@@ -512,8 +513,11 @@ on run argv
             set pictureTop to top of oldPic
             set pictureWidth to width of oldPic
             set pictureHeight to height of oldPic
+            if (count of argv) >= 7 then set pictureWidth to pictureWidth * ((item 7 of argv) as real)
             if (count of argv) >= 6 then set pictureHeight to pictureWidth * ((item 6 of argv) as real)
             set newPic to make new picture at end of s with properties {file name:item 4 of argv, left position:pictureLeft, top:pictureTop, width:pictureWidth, height:pictureHeight}
+            set lock aspect ratio of newPic to lock aspect ratio of oldPic
+            set rotation of newPic to rotation of oldPic
             set name of newPic to (item 5 of argv) & "_pending"
             delete oldPic
             -- Deleting an earlier shape invalidates PowerPoint's indexed object reference.

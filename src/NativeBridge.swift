@@ -131,6 +131,19 @@ class NativeBridge {
         }
         return target
     }
+    // Only PDF-derived carriers declare physical dimensions. For arbitrary
+    // SVGs the viewBox can be in pixels or any other user coordinate system.
+    private func pictureWidthFactor(_ host:String, id:String, oldSource:Data, vector:Data) -> Double? {
+        func width(_ svg:Data) -> Double? {
+            guard let root = try? xml(svg).rootElement(),
+                  let value = Double(attribute(root,"data-cfm-width-pt")), value.isFinite, value > 0 else { return nil }
+            return value
+        }
+        guard ["word","powerpoint"].contains(host), let next = width(vector),
+              let cached = try? Data(contentsOf:work.appendingPathComponent("figures/\(id)/\(sha256(oldSource)).svg")),
+              let previous = width(cached), (next/previous).isFinite else { return nil }
+        return next/previous
+    }
     private func transferDrawing(_ action:String,host:String,document:String,id:String,marker:String,
                                  source:Data,vector:Data,png:Data,vectorPath:URL,original:Data?) throws -> Data {
         let pdf = vectorPath.deletingPathExtension().appendingPathExtension("pdf")
@@ -378,19 +391,34 @@ class NativeBridge {
             } else {
                 original = nativeOLE ? try automation.captureEditableOLE(current.document,target:current.id,host:current.host) : nil
             }
-            let oldTag = try original.map { try encodeSource(CompoundFile($0).chemdrawSource(),id:current.id) }
-                ?? payload(current.host,current.document,current.id)
-            try require(oldTag == current.originalTag || oldTag == newTag,L("native.143"))
+            // Compare source content, independent of envelope compression, Office
+            // display dimensions and OLE preview streams. A retried save may
+            // already have written the incoming revision.
+            let baseline = try decodeSource(current.originalTag)
+            let live:Data
+            if let original {
+                live = try CompoundFile(original).chemdrawSource()
+            } else {
+                let figure = try decodeSource(payload(current.host,current.document,current.id))
+                try require(figure.id == current.id,L("native.143"))
+                live = figure.source
+            }
+            try require(baseline.id == current.id &&
+                        (PhysicalGeometry.sameDrawing(live,baseline.source) || PhysicalGeometry.sameDrawing(live,source)),
+                        L("native.143"))
             let vector = try Data(contentsOf:image.deletingPathExtension().appendingPathExtension("svg"))
             let carrier = try createCarrier(source,id:current.id,vector:vector)
             try carrier.svg.write(to:directory.appendingPathComponent("figure-\(UUID().uuidString).svg"))
+            let factor = nativeOLE ? nil : pictureWidthFactor(current.host,id:current.id,oldSource:live,vector:vector)
             let marker = try cacheFigure(carrier.svg)
             if nativeOLE {
                 expected = try transferDrawing("ole-update",host:current.host,document:current.document,id:current.id,
                                                marker:marker,source:source,vector:vector,png:expected,vectorPath:image,original:original)
             } else {
                 let preview = try officePreview(current.host,carrier.svg)
-                _ = try automation.office("update",current.host,[current.document,current.id,preview.path,marker,String(try svgAspect(carrier.svg))])
+                var arguments = [current.document,current.id,preview.path,marker,String(try svgAspect(carrier.svg))]
+                if let factor { arguments.append(String(factor)) }
+                _ = try automation.office("update",current.host,arguments)
             }
             current.originalTag = newTag; session = current; try writeState()
             let evidence = try verify(current.document,current.host,current.id,source,expected)

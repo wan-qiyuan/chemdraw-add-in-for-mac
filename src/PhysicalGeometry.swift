@@ -16,6 +16,29 @@ enum PhysicalGeometry {
     private static func signed(_ data:Data,_ offset:Int) throws -> Double {
         Double(Int32(truncatingIfNeeded:try data.integer(offset,4)))
     }
+    // A ChemDraw zoom or window resize can change document-level CDX view
+    // properties. Never ignore a drawing bounding box, style or child object.
+    static func sameDrawing(_ a:Data,_ b:Data) -> Bool {
+        if a == b { return true }
+        guard a.count == b.count, a.starts(with:"VjCD0100".utf8),
+              (try? a.integer(22,2)) == 0x8000, a.prefix(28) == b.prefix(28) else { return false }
+        var offset = 28
+        do {
+            while offset+2 <= a.count {
+                let tag = try a.integer(offset,2)
+                if tag == 0 || tag >= 0x8000 { return a[offset...] == b[offset...] }
+                let start = offset
+                var length = try a.integer(offset+2,2)
+                offset += 4
+                if length == 0xffff { length = try a.integer(offset,4); offset += 4 }
+                guard length <= a.count-offset, a[start..<offset] == b[start..<offset] else { return false }
+                let view = (tag == 0x080e && length == 2) || ((tag == 0x0901 || tag == 0x0902) && length == 8)
+                if !view && a[offset..<offset+length] != b[offset..<offset+length] { return false }
+                offset += length
+            }
+        } catch { return false }
+        return false
+    }
     // Only inspect document properties. A page, atom or fragment may have
     // its own bounding box, unrelated to the complete drawing.
     static func cdx(_ data:Data) -> CGSize? {
@@ -73,7 +96,11 @@ enum PhysicalGeometry {
         if let old = oldIntrinsicPt, valid(old), valid(oldDisplayPt) {
             let sx = oldDisplayPt.width/old.width, sy = oldDisplayPt.height/old.height
             anisotropic = abs(sx-sy)/max(sx,sy) > 0.02
-            if sx.isFinite && sx > 0 { scale = sx } // Width anchors even a stretched drawing.
+            // A round trip through the EMF frame rounds to 0.01 mm. Avoid
+            // compounding that rounding on each save of an unchanged canvas.
+            let sameWidth = abs(old.width-newIntrinsicPt.width) <= 0.5*72/2540
+            let anchored = sameWidth ? oldDisplayPt.width/newIntrinsicPt.width : sx
+            if anchored.isFinite && anchored > 0 { scale = anchored }
         }
         return (scaled(newIntrinsicPt,min(scale,2000/max(newIntrinsicPt.width,newIntrinsicPt.height))),anisotropic)
     }

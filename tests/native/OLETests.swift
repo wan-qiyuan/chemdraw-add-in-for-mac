@@ -228,6 +228,14 @@ import Cocoa
 
 extension OLETests {
     static func windowsParity(source:Data,legacy:Data) throws {
+        if #available(macOS 13.0, *) { try resolvedShadows() }
+        let fractional = CGSize(width:436.59,height:416.5969)
+        let rounded = CGSize(width:15402.0*72/2540,height:14697.0*72/2540)
+        var display = CGSize(width:327.44,height:312.45)
+        for _ in 0..<50 {
+            display = PhysicalGeometry.edit(oldDisplayPt:display,oldIntrinsicPt:rounded,newIntrinsicPt:fractional).displayPt
+        }
+        try check(abs(display.width-327.44) < 0.0001,"Repeated zoom saves accumulated EMF frame rounding")
         let size = CGSize(width:144,height:72), doubled = CGSize(width:288,height:144)
         let reduced = CGSize(width:108,height:54)
         try check(PhysicalGeometry.wordPaste(size) == size && PhysicalGeometry.powerPointPaste(size) == size,"Physical paste scaled a small drawing")
@@ -324,6 +332,54 @@ extension OLETests {
                 try check(try result.read(name).integer(16,4,bigEndian:true) == 1800,"SVG fallback ignored edited display width")
             }
             try check(figure.source == cdx && figure.dimensions == [216*12700.0,108*12700.0],"Package edit lost 75% user scale")
+        }
+    }
+}
+
+extension OLETests {
+    @available(macOS 13.0, *)
+    static func resolvedShadows() throws {
+        let canvas = CGRect(x:0,y:0,width:160,height:90)
+        let mask = CGMutablePath()
+        mask.addRect(canvas)
+        // Same direction as the outer rect. The last cubic reaches the
+        // starting point without an explicit close, as in ChemDraw 25.
+        mask.move(to:CGPoint(x:15,y:10))
+        mask.addLine(to:CGPoint(x:80,y:10))
+        mask.addLine(to:CGPoint(x:80,y:60))
+        mask.addLine(to:CGPoint(x:10,y:60))
+        mask.addLine(to:CGPoint(x:10,y:15))
+        mask.addCurve(to:CGPoint(x:15,y:10),control1:CGPoint(x:10,y:12),control2:CGPoint(x:12,y:10))
+        let shadow = CGMutablePath()
+        shadow.move(to:CGPoint(x:13,y:13))
+        shadow.addLine(to:CGPoint(x:83,y:13))
+        shadow.addLine(to:CGPoint(x:83,y:63))
+        shadow.addLine(to:CGPoint(x:13,y:63))
+        let clips = [VectorClip(path:mask,fillRule:.evenOdd),
+                     VectorClip(path:CGPath(rect:CGRect(x:0,y:0,width:82,height:90),transform:nil),fillRule:.nonzero)]
+        let ink = VectorRGBA(r:0,g:0,b:0,a:0.2471)
+        let stroke = VectorStrokeStyle(width:2,lineCap:.butt,lineJoin:.miter,miterLimit:10)
+        let line = CGMutablePath()
+        line.move(to:CGPoint(x:0,y:35)); line.addLine(to:CGPoint(x:100,y:35)); line.addLine(to:CGPoint(x:100,y:65))
+        let hidden = CGPath(rect:CGRect(x:30,y:20,width:10,height:10),transform:nil)
+        let scene = VectorScene(boundsPt:canvas,ops:[
+            .path(path:shadow,fill:ink,fillRule:.nonzero,stroke:nil,strokeStyle:nil,clips:clips),
+            .path(path:hidden,fill:ink,fillRule:.nonzero,stroke:nil,strokeStyle:nil,clips:clips),
+            .path(path:line,fill:nil,fillRule:.nonzero,stroke:ink,strokeStyle:stroke,clips:clips),
+            .path(path:mask,fill:ink,fillRule:.evenOdd,stroke:nil,strokeStyle:nil,clips:[])
+        ],hasTranslucentOps:true)
+        let emf = try EMFChecks(NativeEMF.encode(scene:scene).data)
+        try check(emf.fills.count == 3 && emf.plusColors == Array(repeating:0x3f000000,count:3),"Empty clip or alpha mismatch")
+        try check(emf.fills.allSatisfy { $0.color == 0xc0c0c0 },"GDI shadow shade changed")
+        for rule in [CGPathFillRule.winding,.evenOdd] {
+            try check(emf.fills.allSatisfy { !$0.path.contains(CGPoint(x:40,y:35),using:rule) },"Clip or fill hole painted solid")
+            let edge = emf.fills[0].path
+            try check(edge.contains(CGPoint(x:81,y:35),using:rule) && edge.contains(CGPoint(x:40,y:62),using:rule) &&
+                      !edge.contains(CGPoint(x:82.5,y:35),using:rule),"Offset shadow or second clip lost")
+            let outline = emf.fills[1].path
+            try check(outline.contains(CGPoint(x:5,y:35),using:rule) && !outline.contains(CGPoint(x:5,y:36.5),using:rule),
+                      "Stroke clipped before outlining or closed across endpoints")
+            try check(emf.fills[2].path.contains(CGPoint(x:5,y:5),using:rule),"Even-odd fill lost its exterior")
         }
     }
 }

@@ -7,8 +7,19 @@ func referencePNG(_ pdf:Data,bounds requestedBounds:CGRect? = nil) throws -> Dat
     let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHigh:height,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:width*4,bitsPerPixel:32)!
     let context = NSGraphicsContext(bitmapImageRep:bitmap)!.cgContext
     context.setFillColor(CGColor(gray:1,alpha:1)); context.fill(CGRect(x:0,y:0,width:width,height:height))
+    // The SVG and EMF writers place glyph outlines at fractional PDF
+    // coordinates. Keep the reference renderer from snapping their origins
+    // to pixel boundaries, particularly for dense CJK text.
+    context.setAllowsFontSubpixelQuantization(false)
+    context.setShouldSubpixelQuantizeFonts(false)
+    context.setAllowsFontSubpixelPositioning(true)
+    context.setShouldSubpixelPositionFonts(true)
     context.scaleBy(x:CGFloat(width)/bounds.width,y:CGFloat(height)/bounds.height)
-    context.translateBy(x:-bounds.minX,y:-bounds.minY); context.drawPDFPage(page)
+    context.translateBy(x:-bounds.minX,y:-bounds.minY)
+    // drawPDFPage replays the content stream, including off-page marks. The
+    // reference canvas can now be larger than the displayed page.
+    context.clip(to:page.getBoxRect(.mediaBox).intersection(page.getBoxRect(.cropBox)))
+    context.drawPDFPage(page)
     return bitmap.representation(using:.png,properties:[:])!
 }
 // PDF text uses glyph hinting; SVG outlines use path antialiasing. Compare

@@ -443,6 +443,7 @@ on run argv
             set oldTag to alternative text of oldPic
             set w to width of oldPic
             set h to height of oldPic
+            if (count of argv) >= 7 then set w to w * ((item 7 of argv) as real)
             if (count of argv) >= 6 then set h to w * ((item 6 of argv) as real)
             make new inline picture at text object of oldPic with properties {file name:item 4 of argv, link to file:false, save with document:true}
             if (count of inline shapes of d) is not originalCount + 1 then error "Unexpected Word insertion result; retained both versions"
@@ -450,8 +451,10 @@ on run argv
             -- Insertion at its range places the new image immediately after it.
             set newPic to inline shape (originalIndex + 1) of d
             set alternative text of newPic to item 5 of argv
+            set lock aspect ratio of newPic to false
             set width of newPic to w
             set height of newPic to h
+            set lock aspect ratio of newPic to lock aspect ratio of inline shape originalIndex of d
             if alternative text of inline shape originalIndex of d is not oldTag then error "Original image identity changed; retained both versions"
             delete inline shape originalIndex of d
             if (count of inline shapes of d) is not originalCount then error "Word picture count changed unexpectedly"

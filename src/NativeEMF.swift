@@ -172,8 +172,8 @@ private struct PlusWriter {
     }
     mutating func object(_ path: EMFPath) {
         var data = Data()
-        // Uncompressed PointF, no RLE. GraphicsPath winding bit is 0x2000.
-        data.words([Self.version, path.points.count, path.rule == .nonzero ? 0x2000 : 0])
+        // Uncompressed PointF, no RLE, reserved bits clear.
+        data.words([Self.version, path.points.count, 0])
         for p in path.points {
             data.words([Int(Float(p.x).bitPattern), Int(Float(p.y).bitPattern)])
         }
@@ -223,10 +223,21 @@ public enum NativeEMF {
                     "Embedded PNG images require STRETCHDIBITS and are unsupported by the vector encoder")
             }
             if clips.contains(where: { $0.path.isEmpty }) { continue }
-            let masks = try clips.map { try EMFPath($0.path, $0.fillRule) }
+            // Mac Office reduces SELECTCLIPPATH to a rectangle and can ignore
+            // ALTERNATE. Both players must receive the actual painted contours.
+            let masks: [EMFPath]
+            if #available(macOS 13.0, *) { masks = [] }
+            else { masks = try clips.map { try EMFPath(closeOpenSubpaths($0.path), $0.fillRule) } }
             func paint(_ source: CGPath, _ color: VectorRGBA, _ rule: VectorFillRule) throws {
                 guard !source.isEmpty, color.a > 0 else { return }
-                let geometry = try EMFPath(source, rule)
+                let geometry: EMFPath
+                if #available(macOS 13.0, *) {
+                    let resolved = resolvedFill(source, rule: rule, clips: clips)
+                    guard !resolved.isEmpty else { return }
+                    geometry = try EMFPath(resolved, .nonzero)
+                } else {
+                    geometry = try EMFPath(closeOpenSubpaths(source), rule)
+                }
                 alpha = alpha || color.a < 1
                 gdi.fill(geometry, color, masks)
                 if mode == .dual { plus.fill(geometry, color, masks) }

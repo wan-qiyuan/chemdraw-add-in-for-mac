@@ -92,8 +92,12 @@ func testPagedPDF(_ count:Int,_ draw:(CGContext,Int)->Void) -> Data {
             c.fill(CGRect(x:170,y:105,width:10,height:10))
             c.fill(CGRect(x:1000,y:1000,width:200,height:200))
         }
-        try cropCheck("Nonzero PDF page origins and drawings at page edges crop correctly",bounds:CGRect(x:50,y:60,width:612,height:792),expected:CGRect(x:50,y:60,width:22,height:32)) { c in
+        try cropCheck("Nonzero PDF page origins and drawings at page edges crop correctly",bounds:CGRect(x:50,y:60,width:612,height:792),expected:CGRect(x:48,y:58,width:24,height:34)) { c in
             c.fill(CGRect(x:50,y:60,width:20,height:30))
+        }
+        try cropCheck("Sub-point page margins expand without exposing artwork outside the page",bounds:CGRect(x:0,y:0,width:100,height:60),expected:CGRect(x:-1.75,y:-1.5,width:103.5,height:63)) { c in
+            c.fill(CGRect(x:0.25,y:0.5,width:99.5,height:59))
+            c.fill(CGRect(x:-1.5,y:0,width:1,height:60))
         }
         try cropCheck("Pale and separated annotation marks remain inside the drawing crop",expected:CGRect(x:98,y:98,width:205,height:105)) { c in
             c.setFillColor(CGColor(gray:0,alpha:1)); c.fill(CGRect(x:100,y:100,width:30,height:20))

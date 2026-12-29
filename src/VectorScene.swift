@@ -15,6 +15,52 @@ public struct VectorRGBA {
 
 public enum VectorFillRule { case nonzero, evenOdd }
 
+// PDF fill and clip operators implicitly close each contour. Boolean path
+// operations need that closure even when the final curve ends at the start.
+// Stroke centerlines must stay open until after dashing and outlining.
+func closeOpenSubpaths(_ path: CGPath) -> CGPath {
+    let result = CGMutablePath()
+    var open = false
+    path.applyWithBlock { pointer in
+        let element = pointer.pointee, points = element.points
+        switch element.type {
+        case .moveToPoint:
+            if open { result.closeSubpath() }
+            result.move(to: points[0])
+            open = false
+        case .addLineToPoint:
+            result.addLine(to: points[0])
+            open = true
+        case .addQuadCurveToPoint:
+            result.addQuadCurve(to: points[1], control: points[0])
+            open = true
+        case .addCurveToPoint:
+            result.addCurve(to: points[2], control1: points[0], control2: points[1])
+            open = true
+        case .closeSubpath:
+            result.closeSubpath()
+            open = false
+        @unknown default: break
+        }
+    }
+    if open { result.closeSubpath() }
+    return result
+}
+
+@available(macOS 13.0, *)
+func resolvedFill(_ source: CGPath, rule: VectorFillRule, clips: [VectorClip]) -> CGPath {
+    var path = closeOpenSubpaths(source).normalized(using: rule == .evenOdd ? .evenOdd : .winding)
+    for clip in clips {
+        if path.isEmpty { return path }
+        let mask = closeOpenSubpaths(clip.path).normalized(
+            using: clip.fillRule == .evenOdd ? .evenOdd : .winding)
+        if mask.isEmpty { return mask }
+        path = path.intersection(mask, using: .winding)
+    }
+    // Give holes the opposite winding so alternate and winding players agree.
+    return path.normalized(using: .winding)
+}
+
 public struct VectorStrokeStyle {
     public let width: CGFloat
     public let lineCap: CGLineCap

@@ -300,11 +300,11 @@ private final class PDFVectorWriter {
         var value:CGPDFDictionaryRef?
         guard CGPDFObjectGetValue(object,.dictionary,&value), let value else { throw PDFVectorError(operation:"dictionary") }; return value
     }
-    func append(_ drawing:@autoclosure () -> String) {
+    func append(_ drawing:@autoclosure () -> String, resolved:Bool = false) {
         guard !collectingScene else { return }
         let drawing = drawing()
         guard body.utf8.count + drawing.utf8.count <= 48 * 1024 * 1024 else { error = PDFVectorError(operation:"preview size"); return }
-        body += state.clips.reduce(drawing) { "<g clip-path=\"url(#\($1))\">\($0)</g>" }
+        body += resolved ? drawing : state.clips.reduce(drawing) { "<g clip-path=\"url(#\($1))\">\($0)</g>" }
     }
     func visible(_ color:String,_ alpha:CGFloat) -> Bool {
         // White page backgrounds and transparent objects do not enlarge the
@@ -336,17 +336,32 @@ private final class PDFVectorWriter {
     func paint(fill:Bool,stroke:Bool,evenOdd:Bool = false) {
         if fill || stroke {
             include(path,transform:state.transform,fill:fill,stroke:stroke,width:state.width,rule:evenOdd ? .evenOdd : .nonzero)
+            // Bake PDF clip holes into SVG fills too. Office can discard a
+            // clipPath on import, leaving the entire offset shadow visible.
+            var emitFill = fill
+            if !collectingScene, fill, state.vectorClips.contains(where: { $0.fillRule == .evenOdd }),
+               #available(macOS 13.0, *) {
+                var matrix = state.transform
+                guard let source = path.copy(using:&matrix) else { error = PDFVectorError(operation:"path transform"); return }
+                let resolved = resolvedFill(source,rule:evenOdd ? .evenOdd : .nonzero,clips:state.vectorClips)
+                if !resolved.isEmpty {
+                    append("<path d=\"\(pdfPath(resolved))\" fill=\"\(state.fill)\" fill-opacity=\"\(state.fillAlpha)\" fill-rule=\"nonzero\"/>",resolved:true)
+                }
+                emitFill = false
+            }
             let cap = ["butt","round","square"][min(max(state.cap,0),2)], join = ["miter","round","bevel"][min(max(state.join,0),2)]
-            append("<path d=\"\(pdfPath(path))\" transform=\"\(pdfMatrix(state.transform))\" fill=\"\(fill ? state.fill : "none")\" fill-opacity=\"\(state.fillAlpha)\" fill-rule=\"\(evenOdd ? "evenodd" : "nonzero")\" stroke=\"\(stroke ? state.stroke : "none")\" stroke-opacity=\"\(state.strokeAlpha)\" stroke-width=\"\(state.width)\" stroke-linecap=\"\(cap)\" stroke-linejoin=\"\(join)\" stroke-miterlimit=\"\(state.miter)\" stroke-dasharray=\"\(state.dash.isEmpty ? "none" : state.dash)\" stroke-dashoffset=\"\(state.dashOffset)\"/>")
+            if emitFill || stroke {
+                append("<path d=\"\(pdfPath(path))\" transform=\"\(pdfMatrix(state.transform))\" fill=\"\(emitFill ? state.fill : "none")\" fill-opacity=\"\(state.fillAlpha)\" fill-rule=\"\(evenOdd ? "evenodd" : "nonzero")\" stroke=\"\(stroke ? state.stroke : "none")\" stroke-opacity=\"\(state.strokeAlpha)\" stroke-width=\"\(state.width)\" stroke-linecap=\"\(cap)\" stroke-linejoin=\"\(join)\" stroke-miterlimit=\"\(state.miter)\" stroke-dasharray=\"\(state.dash.isEmpty ? "none" : state.dash)\" stroke-dashoffset=\"\(state.dashOffset)\"/>")
+            }
         }
         if let rule = pendingClip {
             if !collectingScene {
                 let id = "pdfclip\(nextClip)"; nextClip += 1
-                var clipPath:CGPath = path, clipRule = rule
+                var clipPath = closeOpenSubpaths(path), clipRule = rule
                 // AppKit's SVG renderer fills even-odd clip holes as solid regions.
                 // Normalised contours express the same holes with either fill rule.
                 if rule == "evenodd", #available(macOS 13.0,*) {
-                    clipPath = path.normalized(using:.evenOdd); clipRule = "nonzero"
+                    clipPath = clipPath.normalized(using:.evenOdd); clipRule = "nonzero"
                 }
                 definitions += "<clipPath id=\"\(id)\"><path d=\"\(pdfPath(clipPath))\" transform=\"\(pdfMatrix(state.transform))\" clip-rule=\"\(clipRule)\"/></clipPath>"
                 state.clips.append(id)
@@ -354,11 +369,9 @@ private final class PDFVectorWriter {
             pendingClip = nil
             var transform = state.transform
             let transformed = path.copy(using:&transform)
-            if collectingScene {
-                guard let transformed else { error = PDFVectorError(operation:"clip transform"); return }
-                state.vectorClips.append(VectorClip(path:transformed,fillRule:rule == "evenodd" ? .evenOdd : .nonzero))
-            }
-            let bounds = transformed?.boundingBoxOfPath ?? .null
+            guard let transformed else { error = PDFVectorError(operation:"clip transform"); return }
+            state.vectorClips.append(VectorClip(path:transformed,fillRule:rule == "evenodd" ? .evenOdd : .nonzero))
+            let bounds = transformed.boundingBoxOfPath
             state.clipBounds = state.clipBounds.map { $0.intersection(bounds) } ?? bounds
         }
         path = CGMutablePath()
@@ -675,7 +688,12 @@ private final class PDFVectorWriter {
     func convert(_ page:CGPDFPage,cropToContent:Bool) throws -> PDFVectorPreview {
         let pageBounds = page.getBoxRect(.mediaBox).intersection(page.getBoxRect(.cropBox))
         guard !pageBounds.isNull, pageBounds.width > 0, pageBounds.height > 0, page.rotationAngle == 0 else { throw PDFVectorError(operation:"page bounds") }
+        // The expanded canvas must not reveal artwork outside the PDF crop box.
+        // Keep the implicit page clip in the scene even without a PDF W operator.
         state.clipBounds = pageBounds
+        if collectingScene {
+            state.vectorClips = [VectorClip(path:CGPath(rect:pageBounds,transform:nil),fillRule:.nonzero)]
+        }
         let content = CGPDFContentStreamCreateWithPage(page)
         stream = content; defer { CGPDFContentStreamRelease(content); stream = nil }
         let scanner = CGPDFScannerCreate(stream,table,Unmanaged.passUnretained(self).toOpaque())
@@ -687,16 +705,21 @@ private final class PDFVectorWriter {
             drawings.removeAll(); hasAlpha = false
             return PDFVectorPreview(svg:blankDrawingSVG(),bounds:CGRect(x:pageBounds.minX,y:pageBounds.minY,width:100,height:100))
         }
-        // Crop only the canvas; keep paths, font outlines, embedded pictures
-        // and their relative positions intact. Padding protects antialiasing
-        // and fine strokes without carrying the PDF's printable page margins.
-        let bounds = cropToContent ? ink.insetBy(dx:-2,dy:-2).intersection(pageBounds) : pageBounds
+        // Constrain ink to the page, but let the 2 pt canvas margin extend
+        // beyond it. Only the origin moves; a PDF point stays a physical point.
+        let bounds = cropToContent ? ink.insetBy(dx:-2,dy:-2) : pageBounds
         if collectingScene { return PDFVectorPreview(svg:Data(),bounds:bounds) }
+        if !pageBounds.contains(bounds) {
+            definitions += "<clipPath id=\"pdfpage\"><path d=\"\(pdfPath(CGPath(rect:pageBounds,transform:nil)))\"/></clipPath>"
+            body = "<g clip-path=\"url(#pdfpage)\">\(body)</g>"
+        }
         // Office quantizes a small fractional intrinsic SVG canvas to whole
         // pixels. A larger intrinsic canvas preserves its paths at Office sizes;
         // the viewBox keeps the original coordinate system and aspect ratio.
         let intrinsicWidth = 4096, intrinsicHeight = 4096*bounds.height/bounds.width
-        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(intrinsicWidth)\" height=\"\(intrinsicHeight)\" viewBox=\"0 0 \(bounds.width) \(bounds.height)\"><defs>\(definitions)</defs><g transform=\"translate(\(-bounds.minX) \(bounds.maxY)) scale(1 -1)\">\(body)</g></svg>".utf8)
+        // The viewBox is in points. Record the physical width separately from
+        // Office's high-resolution pixel canvas for later picture-only edits.
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" data-cfm-width-pt=\"\(bounds.width)\" width=\"\(intrinsicWidth)\" height=\"\(intrinsicHeight)\" viewBox=\"0 0 \(bounds.width) \(bounds.height)\"><defs>\(definitions)</defs><g transform=\"translate(\(-bounds.minX) \(bounds.maxY)) scale(1 -1)\">\(body)</g></svg>".utf8)
         return PDFVectorPreview(svg:svg,bounds:bounds)
     }
 }

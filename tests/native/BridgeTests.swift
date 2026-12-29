@@ -6,6 +6,7 @@ class TestAutomation: ChemistryAutomation {
     var supportsNativeOLEWrite = false
     var nativeOLE: Data?
     var transferredVector: Data?
+    var pictureArguments = [String]()
     let app = ChemDrawApplication(path:"/Applications/ChemDraw 30.app",bundle:"example.ChemDraw.30",version:"30")
     var document = "", savedDocument = "", tag = "", finalSource = Data("<CDXML><page><t>FINAL Z</t></page></CDXML>".utf8)
     var renderedSavedSource: Data?
@@ -41,7 +42,7 @@ class TestAutomation: ChemistryAutomation {
         case "path": return savedDocument.isEmpty ? (document.hasPrefix("/") ? document : "") : savedDocument
         case "inspect": return tag + "\t" + dimensions
         case "insert": tag = arguments[1]; targets.append(arguments[3]); return "inserted"
-        case "update": tag = arguments[3]; targets.append(arguments[0]); return "updated"
+        case "update": pictureArguments = arguments; tag = arguments[3]; targets.append(arguments[0]); return "updated"
         default: return "ok"
         }
     }
@@ -188,6 +189,50 @@ class TestAutomation: ChemistryAutomation {
             try require(driver.calls.contains("ole-insert") && !driver.calls.contains("insert"),"Native paste used the picture route")
             try require(bridge.session?.id == current.id && bridge.session?.document == current.document && driver.opened,"Native paste disturbed the current edit")
         }
+        }
+        for host in ["word","powerpoint"] {
+            try check("\(host) picture updates scale the current Office width by the change in PDF points") {
+                let (bridge,driver) = try fixture()
+                func vector(_ width:Int) -> Data {
+                    Data("<svg xmlns=\"http://www.w3.org/2000/svg\" data-cfm-width-pt=\"\(width)\" width=\"4096\" height=\"2048\" viewBox=\"0 0 \(width) \(width/2)\"><path d=\"M1 1L40 20\" stroke=\"black\"/></svg>".utf8)
+                }
+                let old = try decodeSource(driver.tag)
+                driver.tag = try bridge.cacheFigure(createCarrier(old.source,id:old.id,vector:vector(100)).svg)
+                try bridge.begin(host,tag:driver.tag)
+                driver.vector = vector(150)
+                try bridge.finish("test")
+                try require(driver.pictureArguments.suffix(2) == ["0.5","1.5"],"Lost picture scale or aspect")
+            }
+            try check("\(host) repeated OLE saves tolerate display and zoom changes but reject a changed bond length") {
+                let (bridge,driver) = try fixture()
+                driver.supportsNativeOLE = true; driver.supportsNativeOLEWrite = true
+                func drawing(_ zoom:Int,_ length:Int) -> Data {
+                    var data = Data("VjCD0100".utf8)+Data(count:14)
+                    data.appendLE(0x8000,count:2); data.appendLE(1)
+                    data.appendLE(0x080e,count:2); data.appendLE(2,count:2); data.appendLE(zoom,count:2)
+                    data.appendLE(0x0902,count:2); data.appendLE(8,count:2)
+                    data.appendLE(zoom*65536); data.appendLE(480*65536)
+                    data.appendLE(0x0805,count:2); data.appendLE(4,count:2); data.appendLE(length*65536)
+                    data.appendLE(0,count:2)
+                    return data
+                }
+                let preview = try renderPNG(driver.vector)
+                driver.nativeOLE = try ChemDrawOLE.create(source:drawing(1000,14),preview:preview)
+                try bridge.begin(host,tag:"ChemOffice OLE Selection:256:Object 1")
+                let session = bridge.session!, path = URL(fileURLWithPath:session.path)
+                func save(_ officeLength:Int,_ newLength:Int) throws {
+                    driver.dimensions = "240\t120"
+                    driver.nativeOLE = try ChemDrawOLE.create(source:drawing(750,officeLength),preview:preview,original:driver.nativeOLE)
+                    let edited = drawing(1200,newLength)
+                    try edited.write(to:path)
+                    try bridge.save(SavedDrawingChange(id:session.id,path:path.path,source:edited))
+                    try require(try CompoundFile(driver.nativeOLE!).chemdrawSource() == edited,"Lost zoomed edit")
+                }
+                try save(14,16); try save(16,18)
+                try rejects { try save(20,22) }
+                try require(try CompoundFile(driver.nativeOLE!).chemdrawSource() == drawing(750,20) &&
+                            driver.opened && driver.calls.filter { $0 == "ole-update" }.count == 2,"Overwrote a concurrent bond edit")
+            }
         }
         try check("A conflicting native OLE edit retains both the Office version and the editor draft") {
             let (bridge,driver) = try fixture(); driver.supportsNativeOLE = true; driver.supportsNativeOLEWrite = true
